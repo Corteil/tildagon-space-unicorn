@@ -1,0 +1,4 @@
+# Build artefacts
+*.mpy
+__pycache__/
+*.pyc
