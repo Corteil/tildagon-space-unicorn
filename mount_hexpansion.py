@@ -12,7 +12,7 @@ from system.hexpansion.util import (
 )
 import vfs
 
-port = 3  # <<-- Customise to the port the Space Unicorn is plugged into!
+port = 2  # <<-- Customise to the port the Space Unicorn is plugged into!
 i2c = I2C(port)
 
 addr, addr_len = detect_eeprom_addr(i2c)

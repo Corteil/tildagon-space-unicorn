@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A MicroPython app for the [Tildagon badge](https://tildagon.badge.emfcamp.org/) (EMF Camp 2026) that controls the **Space Unicorn hexpansion** — an ATtiny85 I²C slave at address `0x40` that drives WS2812 NeoPixels. Requires **Tildagon OS v2.0.0+**.
 
-The app runs on the badge's microcontroller (RP2040), not on a desktop. There is no local build step beyond compiling to bytecode; there are no tests.
+The app runs on the badge's RP2040, not on a desktop. There is no local build step beyond compiling to bytecode; there are no tests. The firmware lives in a separate repo: [Corteil/EMF_space_unicorn](https://github.com/Corteil/EMF_space_unicorn).
 
 ## Building
 
@@ -33,47 +33,94 @@ mpremote connect COMxx run prepare_eeprom.py
 mpremote connect COMxx run mount_hexpansion.py + fs cp app.mpy :/hexpansion/app.mpy
 ```
 
-**Install the `/apps` menu copy** (optional, for launcher access):
-```powershell
-mpremote connect COMxx fs mkdir :/apps/space_unicorn ^
-  + fs cp app.mpy       :/apps/space_unicorn/app.mpy ^
-  + fs cp metadata.json :/apps/space_unicorn/metadata.json ^
-  + fs cp tildagon.toml :/apps/space_unicorn/tildagon.toml
-```
-
 Reboot after installing: `mpremote connect COMxx reset`
+
+The app is EEPROM-resident only. The badge OS handles relaunching it when the hexpansion is re-inserted.
 
 ## Architecture
 
-### Launch modes
+### Firmware v2 (buffer-free streaming)
 
-The same `app.py` serves two launch contexts, distinguished by whether a `HexpansionConfig` is passed to `__init__`:
+The ATtiny85 firmware no longer holds a 192-byte RGB frame buffer. Instead it streams each LED's colour inline as the WS2812 signal is clocked out, computing colours on the fly per pattern. This removes the 64-LED ceiling — LED count is limited only by power and frame rate.
 
-- **Resident (EEPROM)** — badge OS starts it in the background with a `config` holding the hexpansion port; the app immediately emits `RequestForegroundPushEvent` to surface itself. Cancel (`F`) minimises (if `HexpansionAppLauncherAddEvent` is available from PR #321) or fully stops.
-- **Menu (`/apps`)** — launched with `config=None`; scans ports 1–6 for a device at `0x40`. Cancel always fully stops.
+The firmware also holds a 16-colour user palette (48 bytes at `0x20–0x4F`) and a 4-bit index buffer (176 bytes at `0x50–0xFF`) for the Direct output mode.
 
-The `_can_relaunch` flag gates minimise-vs-stop behaviour and is set when both the resident path and the PR #321 launcher event are available.
+EEPROM fallback: the ATtiny85 saves the current state to its internal EEPROM when `CTRL_SAVE` is asserted. On power-on it reloads that state. An inactivity timer (`REG_IDLE_TO`) switches to the fallback pattern when no I²C traffic is seen for the configured number of seconds.
+
+### Register map (firmware v2)
+
+```
+0x00  CTRL         bit0=RST  bit1=GLB  bit2=PAT_EN  bit3=IDX_EN  bit4=SAVE
+0x01  PATTERN      0–10
+0x02  SPEED        1=fast  255=slow
+0x03  FALLBACK     pattern ID for EEPROM boot default / inactivity fallback
+0x04  N_LEDS_LO  } 16-bit LED count
+0x05  N_LEDS_HI  }
+0x06  N_COLS       matrix columns (0 treated as 8)
+0x07  IDLE_TO      inactivity timeout in seconds (0=disabled)
+0x08  PARAM1       pattern-specific
+0x09  PARAM2       pattern-specific (e.g. rainbow hue step)
+0x0A  PAL_SEL      0=user 16-colour  1–7=predefined
+
+0x10  GLB_G   0x11 GLB_R   0x12 GLB_B   (primary colour, WS2812 G/R/B order)
+0x13  SEC_G   0x14 SEC_R   0x15 SEC_B   (secondary colour)
+
+0x20–0x4F  16-colour user palette  (16 × 3 bytes, G/R/B order each)
+0x50–0xFF  4-bit index buffer      (176 bytes = 352 LEDs; used when IDX_EN set)
+```
+
+Colour registers are in WS2812 G/R/B wire order. The app stores colours internally as R/G/B and reorders on write. Palette slots 0 and 1 are aliases for primary and secondary.
+
+### Pattern list
+
+| ID | Name | Buffer-free method | PARAM1 | PARAM2 |
+|----|------|--------------------|--------|--------|
+| 0 | Off | Always (0,0,0) | — | — |
+| 1 | Solid | Always primary colour | — | — |
+| 2 | Chase | Brightness = primary >> distance from head | tail length 1–8 | — |
+| 3 | Blink | Global toggle | — | — |
+| 4 | Alternate | `i & 1` → primary or secondary | — | — |
+| 5 | Wipe | `i < pos` → primary else off | — | — |
+| 6 | Twinkle | LFSR per-LED phase + brightness fade | density 1–8 | — |
+| 7 | Rainbow | `hue_to_rgb(pos + i × PARAM2)` | — | hue step (default 5) |
+| 8 | Rainbow Mtx | Diagonal hue across N_COLS × N_ROWS grid | wiring (0=row, 1=zigzag) | — |
+| 9 | Retro Blink | LFSR-deterministic per-LED toggle | flips/frame 1–8 | — |
+| 10 | Larson | Bouncing eye, tail fades with distance | tail length 1–32 | — |
 
 ### Tile system
 
-`SpaceUnicornApp` holds a list of `Tile` subclasses in `self.tiles`. Each tile owns one logical control:
+`SpaceUnicornApp` holds 12 `Tile` subclasses in `self.tiles`. Navigation uses LEFT/RIGHT (carousel) and UP/DOWN (value). `CONFIRM` performs a tile-specific action; some tiles (ColourTile, SettingsTile, FallbackTile) use it to cycle through sub-settings.
 
-| Tile | Controls |
-|------|----------|
-| `OutputTile` | Pattern / Solid / Off mode (CTRL register) |
-| `PatternTile` | Active pattern (REG_PATTERN, 0–9) |
-| `PaletteTile` | Predefined palette (REG_PAL_SEL, 0–7) |
-| `ColourTile` | Primary R/G/B (REG_GLB_*); also takes over the badge LED ring for live preview |
-| `SpeedTile` | REG_SPEED — UI shows `256 - register` so higher = faster |
-| `NumberTile` | Generic numeric register (used for LEDs / REG_N_LEDS) |
-| `ParamTile` | REG_PARAM1; adapts title and range to the active pattern |
-| `ResetTile` | Writes CTRL_RST then re-reads state |
+Tile `left()` / `right()` methods return `True` to consume a directional press and suppress carousel navigation. `MatrixEditorTile` uses this to move the cursor; returning `False` at the column boundary lets the user exit the tile naturally.
 
-Navigation (`_goto`) calls `on_leave` / `on_enter` on the outgoing / incoming tile. `ColourTile.on_enter` emits `PatternDisable` and takes the badge ring; `on_leave` returns it.
+| # | Tile | Controls |
+|---|------|----------|
+| 0 | `OutputTile` | Pattern / Solid / Off / Direct (index buffer) |
+| 1 | `PatternTile` | Active pattern (0–10) |
+| 2 | `SpeedTile` | REG_SPEED — UI shows `256 - register` so higher = faster |
+| 3 | `LEDsTile` | 16-bit N_LEDS (1–1000) |
+| 4 | `MatrixTile` | N_COLS; displays computed N_ROWS = N_LEDS ÷ N_COLS |
+| 5 | `PaletteEditorTile` | Navigates 16 palette slots; CONFIRM drills into ColourTile |
+| 6 | `ColourTile` | Edits R/G/B of the selected palette slot; ring preview for slot 0 |
+| 7 | `PredefinedPaletteTile` | Loads a firmware predefined palette into user slots 0 & 1 |
+| 8 | `MatrixEditorTile` | Per-cell painter for the index buffer; enters Direct mode on open |
+| 9 | `SettingsTile` | Context-sensitive PARAM1/PARAM2/N_COLS per pattern |
+| 10 | `FallbackTile` | FALLBACK pattern, IDLE_TO timeout, EEPROM save |
+| 11 | `ResetTile` | Writes CTRL_RST then re-reads state |
 
-### I²C register map
+### Input
 
-Colour registers are in WS2812 G/R/B wire order but `self.prim` / `self.sec` are stored R/G/B. `write_primary()` / `write_secondary()` handle the reorder. `read_state()` seeds the in-memory mirror from live device registers on connect.
+`_pressed(sys_key, joy_key=None)` checks the badge button first, then the optional joystick equivalent. Keyboard navigation keys (UP/DOWN/LEFT/RIGHT/ENTER/ESCAPE) inherit from `BUTTON_TYPES` system buttons and match automatically without any extra handling.
+
+```python
+try:
+    from events.joystick import JOYSTICK_BUTTON_TYPES as _JOY
+    HAS_JOYSTICK = True
+except ImportError:
+    HAS_JOYSTICK = False
+```
+
+Joystick A → CONFIRM, B → CANCEL, directional → navigation.
 
 ### Key files
 
@@ -83,4 +130,4 @@ Colour registers are in WS2812 G/R/B wire order but `self.prim` / `self.sec` are
 | `prepare_eeprom.py` | One-time EEPROM format + header write (edit `port` before running) |
 | `mount_hexpansion.py` | Mount existing EEPROM FS for app updates (edit `port` before running) |
 | `eeprom.json` | Hexpansion registry manifest (VID `0x1969`, PID `0x5355`) |
-| `metadata.json`, `tildagon.toml` | Metadata for the `/apps` launcher install |
+| `metadata.json`, `tildagon.toml` | Metadata for optional `/apps` launcher install |
