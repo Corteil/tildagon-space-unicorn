@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A MicroPython app for the [Tildagon badge](https://tildagon.badge.emfcamp.org/) (EMF Camp 2026) that controls the **Space Unicorn hexpansion** — an ATtiny85 I²C slave at address `0x40` that drives WS2812 NeoPixels. Requires **Tildagon OS v2.0.0+**.
 
-The app runs on the badge's RP2040, not on a desktop. There is no local build step beyond compiling to bytecode; there are no tests. The firmware lives in a separate repo: [Corteil/EMF_space_unicorn](https://github.com/Corteil/EMF_space_unicorn).
+The app runs on the badge's RP2040, not on a desktop. There is no local build step beyond compiling to bytecode; there are no tests. The firmware lives in a separate repo: [Corteil/tildagon-space-unicorn-hexpansion](https://github.com/Corteil/tildagon-space-unicorn-hexpansion).
 
 ## Building
 

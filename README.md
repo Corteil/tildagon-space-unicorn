@@ -6,7 +6,7 @@ ATtiny85 I²C slave (address `0x40`) that drives WS2812 NeoPixels. The app gives
 every change live over I²C.
 
 Built to match the firmware in
-[EMF_space_unicorn](https://github.com/Corteil/EMF_space_unicorn).
+[tildagon-space-unicorn-hexpansion](https://github.com/Corteil/tildagon-space-unicorn-hexpansion).
 
 ## Features
 
@@ -134,7 +134,7 @@ To register the hexpansion with EMF, copy `app.py` and `eeprom.json` to
 
 ## Credits & references
 
-* [EMF_space_unicorn](https://github.com/Corteil/EMF_space_unicorn) — the
+* [tildagon-space-unicorn-hexpansion](https://github.com/Corteil/tildagon-space-unicorn-hexpansion) — the
   ATtiny85 NeoPixel firmware and I²C register map this app drives.
 * [emfcamp/badge-2024-software](https://github.com/emfcamp/badge-2024-software) —
   Tildagon OS (app framework, hexpansion API, `ctx` drawing).
