@@ -10,24 +10,45 @@ Built to match the firmware in
 
 ## Features
 
-A carousel of tiles, navigated with **Left / Right**:
+A carousel of 13 tiles, navigated with **Left / Right**:
 
-| Tile        | What it does                                                                 |
-|-------------|------------------------------------------------------------------------------|
-| **Output**  | Switch between Pattern / Solid colour / Off.                                  |
-| **Pattern** | Choose one of the 10 firmware patterns (Solid, Chase, Rainbow, Twinkle, …).   |
-| **Palette** | Load one of the 8 predefined palettes; swatches show primary/secondary.       |
-| **Colour**  | Edit the primary (foreground) colour R/G/B. Defaults to white on black.       |
-| **Speed**   | Animation speed — **higher = faster** (the firmware register is inverted).    |
-| **LEDs**    | Active LED count (1–64).                                                      |
-| **Param 1** | Pattern-specific (see below); greyed out for patterns that ignore it.         |
-| **Reset**   | Restore the firmware defaults.                                                |
-| **Firmware**| Firmware version read from the Space Unicorn (2.1+); "2.0 or older" if it has no version marker. A firmware the app doesn't support gets a notice at start (OK to go on). |
+| # | Tile | What it does |
+|---|------|--------------|
+| 1 | **Output** | Pattern / Solid (primary colour) / Off / Direct (the Matrix Editor's picture). |
+| 2 | **Pattern** | One of the 11 firmware patterns: Off, Solid, Chase, Blink, Alternate, Wipe, Twinkle, Rainbow, Rainbow Mtx, Retro Blink, Larson. |
+| 3 | **Settings** | The current pattern's own settings (see below); "n/a" for patterns without any. |
+| 4 | **Speed** | Animation speed, **higher = faster** (the firmware register is inverted). |
+| 5 | **LEDs** | Number of LEDs on the strip, 1–1000. |
+| 6 | **Matrix** | Matrix width in columns (1–64); shows the grid as columns × rows. |
+| 7 | **Palette Ed.** | Choose one of the 16 palette slots; **OK** opens it in the Colour tile. Slots 0 and 1 are the primary and secondary colours. |
+| 8 | **Colour** | Edit R, G, B of the chosen slot: **OK** picks the channel, **Up / Down** change it. Editing slot 0 previews the colour on the badge's LED ring. |
+| 9 | **Preset Pal.** | Load a predefined palette into the primary and secondary colours: User, Fire, Ocean, Forest, Party, Mono White, Rainbow, Heat. |
+| 10 | **Matrix Ed.** | Paint the strip pixel by pixel as a grid (switches Output to Direct); see below. |
+| 11 | **Fallback** | The pattern the Space Unicorn runs at power-on and after the idle timeout; the idle timeout (off, or 5–255 s in steps of 5); **OK** steps through them, then saves everything to the ATtiny's EEPROM. |
+| 12 | **Reset** | **OK** puts the firmware defaults back. |
+| 13 | **Firmware** | Firmware version read from the Space Unicorn (2.1+); "2.0 or older" if it has no version marker. A firmware the app doesn't support gets a notice at start (OK to go on). |
 
-**Param 1** is only meaningful for two patterns:
+**Settings** for each pattern (**OK** moves to the next one where there are two):
 
-* **Retro Blink** — number of LEDs flipped per frame (1–8).
-* **Rainbow Mtx** — grid wiring: **Row** (row-major) or **Zigzag** (serpentine).
+| Pattern | Settings |
+|---------|----------|
+| Chase | Tail, 1–8 |
+| Twinkle | Density, 1–8 |
+| Rainbow | Hue Step, 1–255 |
+| Rainbow Mtx | Wiring (Row or Zigzag), Columns 1–64 |
+| Retro Blink | Flips per frame, 1–8 |
+| Larson | Tail, 1–32 |
+
+Each pattern keeps its own settings, so switching patterns doesn't carry one pattern's value
+into another.
+
+**Matrix Editor:**
+
+* **OK** starts editing. The arrows move the cursor; **OK** paints the cell with the pen colour.
+* **Hold OK** to pick the pen: **Up / Down** go through the 16 palette colours (shown as a border
+  round the grid); **hold OK** again to keep it, or **F** to leave it unchanged.
+* **Hold F** erases the cell under the cursor. **F** goes back to the preview, where **Left /
+  Right** move on through the tiles.
 
 The badge's own 12-LED ring is left to its normal pattern, **except** on the
 Colour tile, where it previews the colour you are editing and is handed back when
@@ -35,12 +56,14 @@ you leave the tile or close the app.
 
 ## Controls
 
-* **Left / Right** — previous / next tile.
-* **Up / Down** — change the current tile's value.
-* **Confirm (OK)** — context action (cycle R→G→B on the Colour tile; trigger the
-  factory reset on the Reset tile).
-* **Cancel (F)** — exit the app. Reopen it from the **Apps** menu (the installed
+* **Left / Right**: previous / next tile.
+* **Up / Down**: change the current tile's value.
+* **OK**: the tile's action (open a palette slot, pick a colour channel, step through settings,
+  save, reset). A long hold of **OK** is used by the Matrix Editor.
+* **F**: leave a mode, or exit the app. Reopen it from the **Apps** menu (the installed
   copy) or by **re-inserting** the hexpansion (the resident copy auto-opens).
+* While another app is drawing on the strip (see below) the screen says **LEDs in use** and only
+  **F** works.
 
 ## How it's launched
 
