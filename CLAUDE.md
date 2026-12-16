@@ -70,6 +70,8 @@ EEPROM fallback: the ATtiny85 saves the current state to its internal EEPROM whe
 0x08  PARAM1       pattern-specific
 0x09  PARAM2       pattern-specific (e.g. rainbow hue step)
 0x0A  PAL_SEL      0=user 16-colour  1–7=predefined
+0x0B  LED_TYPE     bits 0-2 order (0=GRB 1=RGB 2=BRG 3=RBG 4=GBR 5=BGR), bit 3 RGBW (2.2+;
+                   kept by RST, stored in the ATtiny's EEPROM at once)
 0x0E  FW_MAJOR     firmware version, read-only (2.1+; older firmware reads 0)
 0x0F  FW_MINOR
 
@@ -100,7 +102,7 @@ Colour registers are in WS2812 G/R/B wire order. The app stores colours internal
 
 ### Tile system
 
-`SpaceUnicornApp` holds 13 `Tile` subclasses in `self.tiles`. Navigation uses LEFT/RIGHT (carousel) and UP/DOWN (value). `CONFIRM` performs a tile-specific action; some tiles (ColourTile, SettingsTile, FallbackTile) use it to cycle through sub-settings.
+`SpaceUnicornApp` holds 14 `Tile` subclasses in `self.tiles`. Navigation uses LEFT/RIGHT (carousel) and UP/DOWN (value). `CONFIRM` performs a tile-specific action; some tiles (ColourTile, SettingsTile, FallbackTile) use it to cycle through sub-settings.
 
 Tile `left()` / `right()` methods return `True` to consume a directional press and suppress carousel navigation. `MatrixEditorTile` uses this to move the cursor; returning `False` at the column boundary lets the user exit the tile naturally.
 
@@ -118,7 +120,8 @@ Tile `left()` / `right()` methods return `True` to consume a directional press a
 | 9 | `SettingsTile` | Context-sensitive PARAM1/PARAM2/N_COLS per pattern |
 | 10 | `FallbackTile` | FALLBACK pattern, IDLE_TO timeout, EEPROM save |
 | 11 | `ResetTile` | Writes CTRL_RST then re-reads state |
-| 12 | `FirmwareTile` | Shows the firmware version (`fw_status()`: ok / old = no marker / bad = not 2.x; bad also gets a start-up notice, OK dismisses) |
+| 12 | `LedTypeTile` | `REG_LED_TYPE` (2.2+, `led_type` None before): Order / Type / Test / Set colours. Set colours lights wire byte k by lighting colour `"RGB".index(order[k])` (`colour_test_colour`), two answers give the order (`order_from_answers`). Test lighting uses Solid + the primary registers; `led_test` stops the ring mirror; `on_leave` / F put the output back |
+| 13 | `FirmwareTile` | Shows the firmware version (`fw_status()`: ok / old = no marker / bad = not 2.x; bad also gets a start-up notice, OK dismisses) |
 
 ### NeoPixel capability
 

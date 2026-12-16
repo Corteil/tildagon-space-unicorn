@@ -10,7 +10,7 @@ Built to match the firmware in
 
 ## Features
 
-A carousel of 13 tiles, navigated with **Left / Right**:
+A carousel of 14 tiles, navigated with **Left / Right**:
 
 | # | Tile | What it does |
 |---|------|--------------|
@@ -26,7 +26,8 @@ A carousel of 13 tiles, navigated with **Left / Right**:
 | 10 | **Matrix Ed.** | Paint the strip pixel by pixel as a grid (switches Output to Direct); see below. |
 | 11 | **Fallback** | The pattern the Space Unicorn runs at power-on and after the idle timeout; the idle timeout (off, or 5–255 s in steps of 5); **OK** steps through them, then saves everything to the ATtiny's EEPROM. |
 | 12 | **Reset** | **OK** puts the firmware defaults back. |
-| 13 | **Firmware** | Firmware version read from the Space Unicorn (2.1+); "2.0 or older" if it has no version marker. A firmware the app doesn't support gets a notice at start (OK to go on). |
+| 13 | **LED Type** | The strip's colour order (GRB for WS2812, RGB, BRG, RBG, GBR, BGR) and type (RGB or RGBW), a colour **Test**, and **Set colours**; see below. Needs firmware 2.2. |
+| 14 | **Firmware** | Firmware version read from the Space Unicorn (2.1+); "2.0 or older" if it has no version marker. A firmware the app doesn't support gets a notice at start (OK to go on). |
 
 **Settings** for each pattern (**OK** moves to the next one where there are two):
 
@@ -50,6 +51,15 @@ and pauses while another app draws on the strip. The ring is normally dimmed by 
 enough on a strip). The **Gain** on the Settings tile can raise it: x2, x5, x10, or **Auto**, which
 undoes the ring's dimming. Ring mode and the gain are remembered across restarts.
 It uses the 16-colour path, so smooth rainbows band a little.
+
+**LED Type** (firmware 2.2+): for strips other than plain WS2812s. **OK** steps through
+**Order**, **Type**, **Test** and **Set colours**; **Up / Down** change the one shown. **Test** lights
+the whole strip red, green, blue or white, so you can see if the order is right. **Set colours**
+finds the order for you (the same way as the X-mass lights): **Up / Down** starts it, the strip lights
+one colour channel at a time, and you pick the colour you see (**Up / Down**, then **OK**). After two
+answers the order is set and the strip should be red. **F** stops the questions. On RGBW strips
+the white part of each colour goes to the white LED. The Space Unicorn keeps the setting itself, so
+it is right at power-on without the app, and Reset leaves it alone.
 
 **Matrix Editor:**
 
