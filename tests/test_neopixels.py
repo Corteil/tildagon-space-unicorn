@@ -611,6 +611,7 @@ class RingMirrorTests(unittest.TestCase):
 
     def test_ring_on_eight_leds(self):
         SETTINGS["pattern_brightness"] = 0.1        # Auto gain = x10
+        self.a.mirror_gain = 0                      # Auto (the default is x1)
         self.set_ring([(k * 2, 0, 25 - k * 2) for k in range(12)])
         self.start()
         self.assertEqual(UNICORN.regs[0x00], ua.CTRL_IDX_EN)
@@ -666,6 +667,12 @@ class RingMirrorTests(unittest.TestCase):
         self.assertEqual(UNICORN.regs[0x00], ua.CTRL_PAT_EN)
         self.assertFalse(SETTINGS[ua.SET_RING])
 
+    def test_default_gain_is_x1(self):
+        self.assertEqual(ua.MIRROR_GAINS[self.a.mirror_gain], 1)
+        self.set_ring([(21, 3, 0)] * 12)
+        self.start()
+        self.assertEqual(UNICORN.shown()[0], (21, 3, 0))   # as on the ring
+
     def test_ring_mode_survives_a_restart(self):
         self.start()
         self.assertTrue(SETTINGS[ua.SET_RING])
@@ -694,7 +701,7 @@ class RingMirrorTests(unittest.TestCase):
         tick(self.a, 60)
         self.assertEqual(self.a.output, ua.OUT_RING)
         self.assertEqual(UNICORN.regs[0x00], ua.CTRL_IDX_EN)
-        self.assertEqual(UNICORN.shown()[0][1], 255)        # green from the ring, x10
+        self.assertEqual(UNICORN.shown()[0][1], 50)         # green from the ring, x1
 
 
 if __name__ == "__main__":

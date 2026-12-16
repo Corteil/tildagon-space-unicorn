@@ -46,8 +46,9 @@ into another.
 pattern from the badge's LED settings or any app that draws on the ring, stretched along the strip
 (or sampled from it, on strips shorter than 12). It keeps running with the app closed or minimised,
 and pauses while another app draws on the strip. The ring is normally dimmed by the badge's
-"Pattern brightness" setting, so the mirror has a **Gain** (on the Settings tile): **Auto** undoes
-that dimming; x1, x2, x5 and x10 are fixed. Ring mode and the gain are remembered across restarts.
+"Pattern brightness" setting; the strip shows it at the same level by default (**x1**, bright
+enough on a strip). The **Gain** on the Settings tile can raise it: x2, x5, x10, or **Auto**, which
+undoes the ring's dimming. Ring mode and the gain are remembered across restarts.
 It uses the 16-colour path, so smooth rainbows band a little.
 
 **Matrix Editor:**

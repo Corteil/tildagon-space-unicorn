@@ -153,7 +153,8 @@ and gradient modes, measurements to make) is planned in `plans/I2C_THROUGHPUT.md
   capabilities for the app store; keep `[[metadata.providedCapabilities]]` at the end of the file,
   or the keys after it would land in that table.
 - **Ring mirror** (`OUT_RING`, `_mirror()` in `background_update`): reads `tildagonos.leds[1..12]`,
-  scales by the gain (`MIRROR_GAINS`; 0 = Auto = 1 / `pattern_brightness`, default 0.1), maps strip
+  scales by the gain (`MIRROR_GAINS`, default x1 = `MIRROR_GAIN_DEFAULT`; 0 = Auto = 1 /
+  `pattern_brightness`, which defaults to 0.1), maps strip
   LED i to ring LED `i * 12 // n`, and writes through `inner_leds` (the capability's pixel path) only
   when the ring changed, at most every `MIRROR_MS`, slower if a write is slow (cost × 3). It is the
   provider using its own strip (`led_owner` None), so another app's lease pauses it and its restore

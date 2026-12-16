@@ -133,6 +133,7 @@ OUTPUT_NAMES = ("Pattern", "Solid", "Off", "Direct", "Ring")
 # (0.1 by default), so the mirror has a gain; Auto undoes that dimming.
 MIRROR_MS     = 50                     # at most 20 frames a second
 MIRROR_GAINS  = (0, 1, 2, 5, 10)       # 0 = Auto (1 / pattern_brightness)
+MIRROR_GAIN_DEFAULT = 1                # x1: bright enough on a strip (Brian)
 SET_RING      = "space_unicorn_ring"   # badge settings: Ring output on
 SET_GAIN      = "space_unicorn_gain"   # badge settings: index into MIRROR_GAINS
 
@@ -1371,7 +1372,7 @@ class SpaceUnicornApp(app.App):
         self._leds        = self._inner_leds
         self._px_active   = False   # the hexpansion is showing pixels
         # Ring mirror
-        self.mirror_gain  = clamp(_setting(SET_GAIN, 0), 0, len(MIRROR_GAINS) - 1)
+        self.mirror_gain  = clamp(_setting(SET_GAIN, MIRROR_GAIN_DEFAULT), 0, len(MIRROR_GAINS) - 1)
         self._mirror_ring = bytearray(36)
         self._mirror_last = None      # last ring frame sent (None = send next)
         self._mirror_wait = 0
