@@ -25,3 +25,14 @@ description = "Tile-based controller for the Space Unicorn hexpansion: patterns,
 
 # Version number of your app.  Must be an integer!
 version = "1"
+
+# Capabilities this app provides to other apps (the strip, through the badge's
+# neopixel capability). The badge itself reads the same list from the app
+# class's CAP attribute; this copy is for the app store.
+[[metadata.providedCapabilities]]
+type = "ProvidedCapability"
+capability = { type = "Capability", identifier = "https://tildagon.badge.emfcamp.org/capabilities/registry/neopixels/" }
+
+[[metadata.providedCapabilities]]
+type = "ProvidedCapability"
+capability = { type = "Capability", identifier = "https://tildagon.badge.emfcamp.org/capabilities/registry/merged_neopixels/" }

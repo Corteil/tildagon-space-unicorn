@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A MicroPython app for the [Tildagon badge](https://tildagon.badge.emfcamp.org/) (EMF Camp 2026) that controls the **Space Unicorn hexpansion** — an ATtiny85 I²C slave at address `0x40` that drives WS2812 NeoPixels. Requires **Tildagon OS v2.0.0+**.
 
-The app runs on the badge's RP2040, not on a desktop. There is no local build step beyond compiling to bytecode; there are no tests. The firmware lives in a separate repo: [Corteil/tildagon-space-unicorn-hexpansion](https://github.com/Corteil/tildagon-space-unicorn-hexpansion).
+The app runs on the badge, not on a desktop. There is no local build step beyond compiling to bytecode. `tests/test_neopixels.py` tests the NeoPixel capability on a PC (`python3 tests/test_neopixels.py`) with stand-ins for the badge firmware and a fake ATtiny register file; nothing else is tested, and none of it proves behaviour on the badge. The firmware lives in a separate repo: [Corteil/tildagon-space-unicorn-hexpansion](https://github.com/Corteil/tildagon-space-unicorn-hexpansion).
 
 ## Building
 
@@ -14,8 +14,17 @@ Compile `app.py` to bytecode (required once before deploying):
 
 ```powershell
 pip install mpy-cross
-python -m mpy_cross app.py   # produces app.mpy
+python -m mpy_cross -march=xtensawin -O3 app.py   # produces app.mpy
 ```
+
+These are the EMF registry's own flags (`hexpansion-firmwares/build.sh`: `-march=xtensawin -O3`,
+from `app.py` + `USE_MPY`; the registry won't take `.mpy` files), so what is tested is what ships.
+`-march=xtensawin` (the badge's ESP32-S3) is required: `_pack_grouped()` uses
+`@micropython.native`, and without it mpy-cross stops with "invalid arch". `-O3` drops line
+numbers from tracebacks; it is used for test copies too because the EEPROM is tight (32 KB;
+app.mpy is about 22.6 KB, the registry's size check puts it near 76%). Delete the old app.mpy
+before copying the new one. The app store (`/apps`) copy may ship `.mpy` files, as Ace Commander
+does.
 
 ## Deploying to the badge
 
@@ -61,6 +70,8 @@ EEPROM fallback: the ATtiny85 saves the current state to its internal EEPROM whe
 0x08  PARAM1       pattern-specific
 0x09  PARAM2       pattern-specific (e.g. rainbow hue step)
 0x0A  PAL_SEL      0=user 16-colour  1–7=predefined
+0x0E  FW_MAJOR     firmware version, read-only (2.1+; older firmware reads 0)
+0x0F  FW_MINOR
 
 0x10  GLB_G   0x11 GLB_R   0x12 GLB_B   (primary colour, WS2812 G/R/B order)
 0x13  SEC_G   0x14 SEC_R   0x15 SEC_B   (secondary colour)
@@ -89,7 +100,7 @@ Colour registers are in WS2812 G/R/B wire order. The app stores colours internal
 
 ### Tile system
 
-`SpaceUnicornApp` holds 12 `Tile` subclasses in `self.tiles`. Navigation uses LEFT/RIGHT (carousel) and UP/DOWN (value). `CONFIRM` performs a tile-specific action; some tiles (ColourTile, SettingsTile, FallbackTile) use it to cycle through sub-settings.
+`SpaceUnicornApp` holds 13 `Tile` subclasses in `self.tiles`. Navigation uses LEFT/RIGHT (carousel) and UP/DOWN (value). `CONFIRM` performs a tile-specific action; some tiles (ColourTile, SettingsTile, FallbackTile) use it to cycle through sub-settings.
 
 Tile `left()` / `right()` methods return `True` to consume a directional press and suppress carousel navigation. `MatrixEditorTile` uses this to move the cursor; returning `False` at the column boundary lets the user exit the tile naturally.
 
@@ -107,6 +118,42 @@ Tile `left()` / `right()` methods return `True` to consume a directional press a
 | 9 | `SettingsTile` | Context-sensitive PARAM1/PARAM2/N_COLS per pattern |
 | 10 | `FallbackTile` | FALLBACK pattern, IDLE_TO timeout, EEPROM save |
 | 11 | `ResetTile` | Writes CTRL_RST then re-reads state |
+| 12 | `FirmwareTile` | Shows the firmware version (`fw_status()`: ok / old = no marker / bad = not 2.x; bad also gets a start-up notice, OK dismisses) |
+
+### NeoPixel capability
+
+The research and plan (how NeoPixels and capabilities work on the badge, firmware options for
+more colours, work order) are in `plans/NEOPIXEL_CAPABILITY.md`.
+How many full-colour LEDs the badge's I²C link can drive (133 kHz shared bus, ATtiny RAM, frame buffer
+and gradient modes, measurements to make) is planned in `plans/I2C_THROUGHPUT.md`.
+
+`SpaceUnicornApp` provides the badge's `neopixels` and `merged_neopixels` capabilities
+(`CAP = ["@neopixels/", "@merged_neopixels/"]`; the contract is in the badge docs,
+`docs/capabilities/registry/neopixels.md` and `merged_neopixels.md`). Other apps find it with
+`get_running_apps_by_capability(...)`, take `led_owner`, draw through `leds` and hand it back.
+
+- `UnicornPixels` (`inner_leds`) is NeoPixel-shaped and keeps R,G,B on the badge. `write()` picks
+  up to 15 colours for the frame (`pack()`: exact if 15 or fewer, else `_pack_grouped()` keeps the
+  15 most-used 2-bit-per-channel groups, averaged) and sends palette slots 1-15 plus the index buffer
+  in one write from 0x23 to 0xFF. At most 352 LEDs (`IDX_MAX_LEDS`). `brightness` scales the frame.
+  `pack()` is whole-number only and reuses scratch lists made in `__init__` (no dicts or keyed sorts
+  per frame; that made many-colour frames slow on the badge). `tests/reference_pack.py` keeps the old
+  version, and a test checks the new one gives the same bytes on 400 random frames.
+- The first frame switches the ATtiny to Direct mode with no idle timeout (`_px_take`). When the
+  lease goes back to `None`, or its holder stops (checked every `OWNER_CHECK_MS`),
+  `_check_leds` restores the palette, idle timeout and output (`_px_restore`). It runs in
+  `background_update` (every 50 ms, foreground or not) and in `update`.
+- While another app holds the lease, `update` ignores everything but F, and `draw` shows "LEDs in use".
+- `LED_GROUPS` are rebuilt from `n_leds` / `n_cols` (`_rebuild_leds`, through `_leds_changed`
+  whenever either changes): line, mirror, ring12, rows, columns, zigzag.
+- The capability lives on a "host": the EEPROM (resident) copy when one is running. A `/apps` copy
+  opened alongside it sets its own `CAP = []` and its `led_owner` / `leds` properties read the
+  resident copy's, so there is one lease for one strip.
+- The badge reads `CAP` for any app with no `tildagon.json`. `tildagon.toml` repeats the
+  capabilities for the app store; keep `[[metadata.providedCapabilities]]` at the end of the file,
+  or the keys after it would land in that table.
+- The PCB is not being changed (Brian, 2026-12-16): the badge can only reach the strip over I²C,
+  through the ATtiny.
 
 ### Input
 

@@ -14,6 +14,8 @@ import app
 import time
 import math
 
+import neopixel
+import micropython   # @micropython.native on _pack_grouped(): build with -march=xtensawin
 from machine import I2C
 from events.input import Buttons, BUTTON_TYPES
 from tildagonos import tildagonos
@@ -75,10 +77,16 @@ REG_SEC_B       = 0x15
 PAL_BASE        = 0x20   # 16-colour user palette: 16 × 3 bytes (G, R, B each)
 IDX_BASE        = 0x50   # 4-bit packed index buffer: 176 bytes = 352 LEDs
 
+REG_FW_MAJOR    = 0x0E   # firmware version, read-only (firmware 2.1+;
+REG_FW_MINOR    = 0x0F   # 2.0 and older have no marker and read 0x00 here)
+FW_MAJOR_OK     = 2      # this app drives the firmware 2.x register map
+
 CTRL_RST        = 0x01
 CTRL_PAT_EN     = 0x04
 CTRL_IDX_EN     = 0x08
 CTRL_SAVE       = 0x10   # write to trigger EEPROM save; firmware clears it
+
+IDX_MAX_LEDS    = 352    # 176 index bytes x 2 LEDs per byte
 
 # ---------------------------------------------------------------------------
 # Patterns, palettes, output modes
@@ -156,6 +164,7 @@ TILE_PAL_PRE  = 8
 TILE_MTX_ED   = 9
 TILE_FALLBACK = 10
 TILE_RESET    = 11
+TILE_FIRMWARE = 12
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -184,6 +193,275 @@ def draw_bar(ctx, frac):
 def f(v):
     """Convert 0-255 to 0.0-1.0."""
     return v / 255.0
+
+
+# ---------------------------------------------------------------------------
+# NeoPixel capability: the strip as a neopixel-shaped object
+# ---------------------------------------------------------------------------
+#
+# Other apps find this app with
+#   get_running_apps_by_capability(
+#       "https://tildagon.badge.emfcamp.org/capabilities/registry/neopixels/")
+# and then follow the contract in the badge docs (capabilities/registry/
+# neopixels.md and merged_neopixels.md): set `led_owner` to themselves, draw
+# through `leds`, set `led_owner` back to None when done.
+#
+# The strip is on the ATtiny, not on an HS pin, so `UnicornPixels` keeps the
+# colours on the badge and write() sends a frame over I2C into the firmware's
+# Direct mode: up to 15 colours (palette slots 1-15) plus the 4-bit index
+# buffer, in one transaction. A frame with 15 colours or fewer (black is free:
+# index 0 is off) is shown exactly; with more, colours are grouped and each
+# group shown as its average colour.
+
+N_PX_COLOURS = 15   # palette slots 1-15; slot 0 is never shown (index 0 = off)
+
+
+def _channel(x):
+    """A colour channel from a consumer: int 0-255, or a float as a fraction
+    of full (the capability docs' examples use floats such as 0.4)."""
+    if isinstance(x, float):
+        x = int(x * 255)
+    return 0 if x < 0 else (255 if x > 255 else x)
+
+
+def _nearest(key, pal):
+    """1-based index of the palette colour nearest to key (0xRRGGBB)."""
+    r = key >> 16
+    g = (key >> 8) & 0xFF
+    b = key & 0xFF
+    best = 1
+    best_d = 0x7FFFFFFF
+    for i, p in enumerate(pal):
+        dr = r - (p >> 16)
+        dg = g - ((p >> 8) & 0xFF)
+        db = b - (p & 0xFF)
+        d = dr * dr + dg * dg + db * db
+        if d < best_d:
+            best_d = d
+            best = i + 1
+    return best
+
+
+class UnicornPixels:
+    """The Space Unicorn's strip, shaped like neopixel.NeoPixel: n, len(),
+    [i] = (r, g, b), [i], fill(), write(). Colours are kept here in R, G, B
+    order; write() sends the frame to the hexpansion (see above).
+
+    `brightness` (0.0-1.0) scales the whole frame, as a power limit when the
+    strip runs from the badge's 3V3."""
+
+    def __init__(self, a, n):
+        self.a = a                  # the SpaceUnicornApp that owns the I2C link
+        self.brightness = 1.0
+        self.n = 0
+        self.buf = bytearray(0)
+        # Palette slots 1-15 (45 bytes) then the index buffer, contiguous from
+        # 0x23 to 0xFF so one write carries the whole frame.
+        self._out = bytearray(3 * N_PX_COLOURS + IDX_MAX_LEDS // 2)
+        self._zeros = bytes(IDX_MAX_LEDS // 2)
+        # Scratch space for pack(), made once so a frame allocates (almost)
+        # nothing: the palette, and per colour group (top two bits of R, G, B:
+        # 64 groups) the pixel count, channel sums, first-seen order and the
+        # palette slot it got.
+        self._pal = []
+        self._gn = [0] * 64
+        self._gr = [0] * 64
+        self._gg = [0] * 64
+        self._gb = [0] * 64
+        self._gslot = bytearray(64)
+        self._gorder = []
+        self._bri_src = None
+        self._bri = 256
+        self.resize(n)
+
+    def resize(self, n):
+        n = clamp(n, 1, IDX_MAX_LEDS)
+        if n != self.n:
+            old = self.buf
+            self.buf = bytearray(3 * n)
+            k = min(len(old), len(self.buf))
+            self.buf[:k] = old[:k]
+            self.n = n
+
+    def __len__(self):
+        return self.n
+
+    def __setitem__(self, i, v):
+        if i < 0:
+            i += self.n
+        if i < 0 or i >= self.n:
+            raise IndexError("pixel index out of range")
+        j = 3 * i
+        self.buf[j]     = _channel(v[0])
+        self.buf[j + 1] = _channel(v[1])
+        self.buf[j + 2] = _channel(v[2])
+
+    def __getitem__(self, i):
+        if i < 0:
+            i += self.n
+        if i < 0 or i >= self.n:
+            raise IndexError("pixel index out of range")
+        j = 3 * i
+        return (self.buf[j], self.buf[j + 1], self.buf[j + 2])
+
+    def fill(self, v):
+        r = _channel(v[0])
+        g = _channel(v[1])
+        b = _channel(v[2])
+        buf = self.buf
+        for j in range(0, 3 * self.n, 3):
+            buf[j] = r
+            buf[j + 1] = g
+            buf[j + 2] = b
+
+    def pack(self):
+        """Fill the output buffer for the current frame; returns its length.
+
+        Palette (slots 1-15) then the 4-bit index of every pixel; black is
+        index 0 (off). With 15 colours or fewer the palette is exact, in the
+        order the colours first appear. With more, the colours are grouped by
+        the top two bits of each channel (64 groups); the 15 groups with most
+        pixels are kept (ties: the group seen first), each shown as the
+        average of its pixels, and a pixel in a group that wasn't kept gets
+        the nearest kept colour. Whole numbers only, no dicts or sorting
+        with a key, so a frame allocates next to nothing."""
+        n = self.n
+        buf = self.buf
+        out = self._out
+        base = 3 * N_PX_COLOURS
+        nbytes = (n + 1) // 2
+        mv = memoryview(out)
+        zeros = memoryview(self._zeros)
+        mv[base:base + nbytes] = zeros[:nbytes]
+        pal = self._pal
+        del pal[:]
+
+        # Pass 1: exact palette, indices written as we go. Stops at a 16th
+        # colour.
+        exact = True
+        last_key = -1
+        last_idx = 0
+        for i in range(n):
+            j = 3 * i
+            key = (buf[j] << 16) | (buf[j + 1] << 8) | buf[j + 2]
+            if not key:
+                continue
+            if key != last_key:
+                if key in pal:
+                    last_idx = pal.index(key) + 1
+                elif len(pal) < N_PX_COLOURS:
+                    pal.append(key)
+                    last_idx = len(pal)
+                else:
+                    exact = False
+                    break
+                last_key = key
+            k = base + (i >> 1)
+            if i & 1:
+                out[k] |= last_idx << 4
+            else:
+                out[k] |= last_idx
+
+        if not exact:
+            self._pack_grouped(n, buf, out, base, nbytes, mv, zeros, pal)
+
+        # Palette bytes in wire order G, R, B, scaled by the brightness
+        bv = self.brightness
+        if bv is not self._bri_src:
+            self._bri_src = bv
+            self._bri = int(clamp(bv, 0.0, 1.0) * 256)
+        bri = self._bri
+        np_ = len(pal)
+        for i in range(N_PX_COLOURS):
+            p = pal[i] if i < np_ else 0
+            j = 3 * i
+            out[j]     = (((p >> 8) & 0xFF) * bri) >> 8
+            out[j + 1] = ((p >> 16) * bri) >> 8
+            out[j + 2] = ((p & 0xFF) * bri) >> 8
+        return base + nbytes
+
+    # Native code only here, the many-colour path (the slow one): native
+    # pack() too saved ~4 ms at 352 LEDs but cost 1.5 KB of the 32 KB EEPROM.
+    @micropython.native
+    def _pack_grouped(self, n, buf, out, base, nbytes, mv, zeros, pal):
+        """pack() for a frame with more than 15 colours (see pack())."""
+        gn = self._gn
+        gr = self._gr
+        gg = self._gg
+        gb = self._gb
+        gslot = self._gslot
+        order = self._gorder
+        for g in range(64):
+            gn[g] = 0
+            gr[g] = 0
+            gg[g] = 0
+            gb[g] = 0
+            gslot[g] = 0
+        del order[:]
+
+        # Count pixels and sum channels per group, noting first-seen order
+        for i in range(n):
+            j = 3 * i
+            r = buf[j]
+            g = buf[j + 1]
+            b = buf[j + 2]
+            if not (r | g | b):
+                continue
+            gk = ((r >> 6) << 4) | ((g >> 6) << 2) | (b >> 6)
+            if not gn[gk]:
+                order.append(gk)
+            gn[gk] += 1
+            gr[gk] += r
+            gg[gk] += g
+            gb[gk] += b
+
+        # Most pixels first; ties keep first-seen order (rank packs the count
+        # above 127 - position, so a plain descending sort of ints does it)
+        rank = [(gn[gk] << 7) | (127 - pos) for pos, gk in enumerate(order)]
+        rank.sort(reverse=True)
+        del pal[:]
+        for i in range(min(N_PX_COLOURS, len(rank))):
+            gk = order[127 - (rank[i] & 127)]
+            c = gn[gk]
+            pal.append(((gr[gk] // c) << 16) | ((gg[gk] // c) << 8) | (gb[gk] // c))
+            gslot[gk] = i + 1
+
+        # Indices: the pixel's group slot, else the nearest kept colour
+        mv[base:base + nbytes] = zeros[:nbytes]
+        near = None
+        for i in range(n):
+            j = 3 * i
+            r = buf[j]
+            g = buf[j + 1]
+            b = buf[j + 2]
+            if not (r | g | b):
+                continue
+            idx = gslot[((r >> 6) << 4) | ((g >> 6) << 2) | (b >> 6)]
+            if not idx:
+                key = (r << 16) | (g << 8) | b
+                if near is None:
+                    near = {}
+                idx = near.get(key, 0)
+                if not idx:
+                    idx = _nearest(key, pal)
+                    near[key] = idx
+            k = base + (i >> 1)
+            if i & 1:
+                out[k] |= idx << 4
+            else:
+                out[k] |= idx
+
+    def write(self):
+        a = self.a
+        if not a.connected or a.i2c is None:
+            return                  # unplugged: drop the frame quietly
+        length = self.pack()
+        if not a._px_take():
+            return
+        try:
+            a.i2c.writeto_mem(ADDR, PAL_BASE + 3, memoryview(self._out)[:length])
+        except Exception:
+            a.connected = False
 
 
 # ---------------------------------------------------------------------------
@@ -317,6 +595,7 @@ class LEDsTile(Tile):
     def _set(self, v):
         self.a.n_leds = clamp(v, 1, 1000)
         self.a.write_n_leds()
+        self.a._leds_changed()
 
     def draw_extra(self, ctx):
         draw_bar(ctx, (self.a.n_leds - 1) / 999.0)
@@ -346,6 +625,7 @@ class MatrixTile(Tile):
     def _set(self, v):
         self.a.n_cols = clamp(v, 1, 64)
         self.a.write_reg(REG_N_COLS, self.a.n_cols)
+        self.a._leds_changed()
         # Rainbow Mtx (pattern 8) is the only pattern that uses n_cols; keep
         # its cached setting in sync so switching to it later doesn't
         # overwrite what was just set here.
@@ -788,6 +1068,8 @@ class SettingsTile(Tile):
         v = clamp(getattr(self.a, attr) + sign * step, lo, hi)
         setattr(self.a, attr, v)
         self.a.write_reg(reg, v)
+        if attr == "n_cols":
+            self.a._leds_changed()
         # Remember this pattern's own setting so switching away and back
         # doesn't pick up a value left behind by a different pattern.
         self.a.pattern_params.setdefault(self.a.pattern, {})[attr] = v
@@ -877,10 +1159,106 @@ class ResetTile(Tile):
 
 
 # ---------------------------------------------------------------------------
+# Firmware tile
+# ---------------------------------------------------------------------------
+
+class FirmwareTile(Tile):
+    title = "Firmware"
+    value_font_size = 26
+
+    def value(self):
+        if self.a.fw_status() == "old":
+            return "2.0 or older"
+        return "%d.%d" % self.a.fw_version
+
+    def value_colour(self):
+        st = self.a.fw_status()
+        if st == "ok":
+            return (0.0, 0.8, 0.55)
+        if st == "old":
+            return (1.0, 0.55, 0.0)
+        return (0.93, 0.14, 0.0)
+
+    def hint(self):
+        st = self.a.fw_status()
+        if st == "ok":
+            return "version check OK"
+        if st == "old":
+            return "no version marker"
+        return "needs firmware 2.x"
+
+
+# ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
 
+def _running_resident(me):
+    """Another running Space Unicorn app started from the hexpansion's EEPROM,
+    or None."""
+    try:
+        from system.scheduler import scheduler
+        for other in scheduler.apps:
+            if (other is not me
+                    and other.__class__.__name__ == "SpaceUnicornApp"
+                    and getattr(other, "_is_resident", False)):
+                return other
+    except Exception:
+        pass
+    return None
+
+
+def _app_running(a):
+    try:
+        from system.scheduler import scheduler
+        return a in scheduler.apps
+    except Exception:
+        return True   # can't tell: assume it is
+
+
+OWNER_CHECK_MS = 1000   # how often a lease held by a stopped app is looked for
+
+
 class SpaceUnicornApp(app.App):
+
+    # Provides the neopixels and merged_neopixels capabilities (compact form,
+    # read by the badge for hexpansion apps and for apps with no tildagon.json).
+    CAP = ["@neopixels/", "@merged_neopixels/"]
+
+    # -- The capability's attributes. They live on the "host": this app, or the
+    #    copy started from the hexpansion's EEPROM when that one is running, so
+    #    both copies share one lease and one strip (see __init__).
+
+    @property
+    def led_owner(self):
+        return self._host._led_owner
+
+    @led_owner.setter
+    def led_owner(self, owner):
+        self._host._led_owner = owner
+
+    @property
+    def inner_leds(self):
+        return self._host._inner_leds
+
+    @property
+    def leds(self):
+        return self._host._leds
+
+    @property
+    def LED_GROUPS(self):  # pylint: disable=invalid-name
+        return self._host._led_groups
+
+    def setup_led_group(self, led_group_name):
+        """merged_neopixels: make `leds` the named logical layout."""
+        h = self._host
+        if led_group_name not in h._led_groups:
+            raise KeyError("No such LED group: {}".format(led_group_name))
+        h._group_name = led_group_name
+        if led_group_name == "line":
+            h._leds = h._inner_leds          # one to one: skip the wrapper
+        else:
+            h._leds = neopixel.MergedNeoPixel(h._inner_leds,
+                                              h._led_groups[led_group_name])
 
     def __init__(self, config=None):
         super().__init__()
@@ -912,6 +1290,10 @@ class SpaceUnicornApp(app.App):
 
         self.output = OUT_PATTERN
 
+        # (major, minor) read from the firmware; (0, 0) = no version marker
+        self.fw_version = (0, 0)
+        self._fw_warned = False   # unsupported-firmware notice dismissed
+
         self.i2c          = None
         self.port         = None
         self.connected    = False
@@ -929,6 +1311,25 @@ class SpaceUnicornApp(app.App):
         self._want_fg      = self._is_resident
         self._can_relaunch = HAS_LAUNCHER_ADD and self._is_resident
 
+        # NeoPixel capability. The copy in /apps, opened while the EEPROM copy
+        # is running, hands the capability to that one: it lists none itself
+        # and its led_owner / leds are the EEPROM copy's.
+        self._host = self
+        if not self._is_resident:
+            other = _running_resident(self)
+            if other is not None:
+                self._host = other
+                self.CAP = []
+        self._led_owner   = None
+        self._inner_leds  = UnicornPixels(self, self.n_leds)
+        self._led_groups  = {}
+        self._group_name  = "line"
+        self._leds        = self._inner_leds
+        self._px_active   = False   # the hexpansion is showing pixels
+        self._px_had_owner = False  # an app held the lease while it was
+        self._owner_check = 0
+        self._rebuild_leds()
+
         self.tiles = [
             OutputTile(self),            # TILE_OUTPUT   = 0
             PatternTile(self),           # TILE_PATTERN  = 1
@@ -942,6 +1343,7 @@ class SpaceUnicornApp(app.App):
             MatrixEditorTile(self),      # TILE_MTX_ED   = 9
             FallbackTile(self),          # TILE_FALLBACK = 10
             ResetTile(self),             # TILE_RESET    = 11
+            FirmwareTile(self),          # TILE_FIRMWARE = 12
         ]
         self.idx = 0
 
@@ -1037,8 +1439,27 @@ class SpaceUnicornApp(app.App):
         except Exception:
             self.connected = False
 
+    def read_fw_version(self):
+        """Read the firmware version marker (registers 0x0E/0x0F)."""
+        try:
+            d = self.i2c.readfrom_mem(ADDR, REG_FW_MAJOR, 2)
+            self.fw_version = (d[0], d[1])
+        except Exception:
+            self.connected = False
+            self.fw_version = (0, 0)
+
+    def fw_status(self):
+        """'ok' = firmware 2.x with a marker, 'old' = no marker (2.0 or
+        older), 'bad' = a version this app doesn't know."""
+        if self.fw_version == (0, 0):
+            return "old"
+        if self.fw_version[0] == FW_MAJOR_OK:
+            return "ok"
+        return "bad"
+
     def read_state(self):
         """Seed the UI from the live device registers."""
+        self.read_fw_version()
         self.ctrl         = self.read_reg(REG_CTRL)
         self.pattern      = self.read_reg(REG_PATTERN, 1)
         self.speed        = self.read_reg(REG_SPEED, 10)
@@ -1092,6 +1513,8 @@ class SpaceUnicornApp(app.App):
         else:
             self.output = OUT_PATTERN
 
+        self._leds_changed()
+
     def apply_output(self):
         if self.output == OUT_PATTERN:
             self.write_reg(REG_PATTERN, self.pattern)
@@ -1133,6 +1556,8 @@ class SpaceUnicornApp(app.App):
         for attr, val in cache.items():
             setattr(self, attr, val)
             self.write_reg(regs[attr], val)
+        if "n_cols" in cache:
+            self._leds_changed()
 
     def set_pattern(self, pid):
         self.pattern = pid
@@ -1168,6 +1593,105 @@ class SpaceUnicornApp(app.App):
         """Assert CTRL_SAVE to trigger a firmware EEPROM write of current state."""
         self.write_reg(REG_CTRL, self.ctrl | CTRL_SAVE)
         time.sleep_ms(20)
+
+    # -----------------------------------------------------------------------
+    # NeoPixel capability (provider side)
+    # -----------------------------------------------------------------------
+
+    def _rebuild_leds(self):
+        """Size the pixel string to the LED count and rebuild LED_GROUPS from
+        it and the matrix width. Called when either changes."""
+        if self._host is not self:
+            return
+        px = self._inner_leds
+        px.resize(self.n_leds)
+        n = px.n
+        nc = clamp(self.n_cols, 1, n)
+        nr = (n + nc - 1) // nc
+
+        def cell(row, col):
+            return row * nc + col
+
+        def zigzag(row, col):   # serpentine wiring: odd rows run backwards
+            return row * nc + (col if row % 2 == 0 else nc - 1 - col)
+
+        groups = {
+            "line":    tuple((i,) for i in range(n)),
+            "mirror":  tuple((i, n - 1 - i) if i != n - 1 - i else (i,)
+                             for i in range((n + 1) // 2)),
+            "ring12":  tuple(tuple(range(k * n // 12, (k + 1) * n // 12))
+                             or ((k * n // 12) % n,)
+                             for k in range(12)),
+            "rows":    tuple(tuple(c for c in range(cell(r, 0), cell(r, nc)) if c < n)
+                             for r in range(nr)),
+            "columns": tuple(tuple(cell(r, c) for r in range(nr) if cell(r, c) < n)
+                             for c in range(nc)),
+            "zigzag":  tuple((zigzag(r, c),) for r in range(nr) for c in range(nc)
+                             if zigzag(r, c) < n),
+        }
+        self._led_groups = groups
+        self.setup_led_group(self._group_name if self._group_name in groups else "line")
+
+    def _leds_changed(self):
+        """The LED count or matrix width changed here: resize the host's
+        pixel string to match."""
+        h = self._host
+        h.n_leds = self.n_leds
+        h.n_cols = self.n_cols
+        h._rebuild_leds()
+
+    def _leds_locked(self):
+        """True while another app holds the strip through the capability."""
+        owner = self.led_owner
+        return owner is not None and owner is not self and owner is not self._host
+
+    def _px_take(self):
+        """Put the hexpansion into pixel mode before the first frame."""
+        h = self._host
+        if h._px_active:
+            return True
+        # No idle timeout while another app draws (a still frame would revert
+        # to the fallback pattern), and Direct mode shows the index buffer.
+        if not (h.write_reg(REG_IDLE_TO, 0) and h.write_reg(REG_CTRL, CTRL_IDX_EN)):
+            return False
+        h._px_active = True
+        h._px_had_owner = h._led_owner is not None
+        return True
+
+    def _px_restore(self):
+        """Put back what the hexpansion showed before another app drew on it:
+        the palette, the Direct-mode buffer, the idle timeout and the output."""
+        h = self._host
+        if not h._px_active:
+            return
+        h._px_active = False
+        h._px_had_owner = False
+        if not h.connected:
+            return
+        h.write_full_palette()
+        h.write_reg(REG_IDLE_TO, h.idle_timeout)
+        h.apply_output()
+
+    def _check_leds(self, delta, ui):
+        """Run each frame on the host. Restores the hexpansion when the app
+        holding the lease lets go (or stops without letting go). With `ui`
+        (this app's own screen is open) a frame drawn with no lease at all is
+        also given back, so the menu always works on what it shows."""
+        if self._host is not self:
+            return
+        owner = self._led_owner
+        if owner is not None and owner is not self:
+            if self._px_active:
+                self._px_had_owner = True
+            self._owner_check += delta
+            if self._owner_check >= OWNER_CHECK_MS:
+                self._owner_check = 0
+                if not _app_running(owner):
+                    self._led_owner = None   # lease of a stopped app
+            return
+        self._owner_check = 0
+        if self._px_active and (self._px_had_owner or ui):
+            self._px_restore()
 
     # -----------------------------------------------------------------------
     # Badge LED ring (colour preview on ColourTile slot 0)
@@ -1255,6 +1779,7 @@ class SpaceUnicornApp(app.App):
         self.ring_release()
 
     def background_update(self, delta):
+        self._check_leds(delta, False)
         if self._want_fg:
             self._want_fg = False
             eventbus.emit(RequestForegroundPushEvent(self))
@@ -1270,6 +1795,10 @@ class SpaceUnicornApp(app.App):
             self.connected = False
             self.i2c = None
             self.ring_release()
+            # Unplugged, the ATtiny restarts in its saved state: nothing to
+            # restore when it comes back.
+            self._px_active = False
+            self._px_had_owner = False
 
     def _goto(self, new_idx):
         new_idx %= len(self.tiles)
@@ -1318,6 +1847,20 @@ class SpaceUnicornApp(app.App):
             if self._scan_timer > 1000:
                 self._scan_timer = 0
                 self.find_device()
+            return
+
+        # While another app draws on the strip (neopixels capability) the
+        # tiles are read-only: F still leaves, nothing else does anything.
+        self._check_leds(delta, True)
+        if self._leds_locked():
+            btn.clear()
+            return
+
+        # Unsupported firmware: show a notice until OK is pressed once
+        if not self._fw_warned and self.fw_status() == "bad":
+            if self._pressed("CONFIRM", "A"):
+                btn.clear()
+                self._fw_warned = True
             return
 
         # CONFIRM: distinguish a short press (confirm) from a long hold
@@ -1372,6 +1915,17 @@ class SpaceUnicornApp(app.App):
 
         if not self.connected:
             self._draw_status(ctx, "Space Unicorn", "not found", (0.93, 0.14, 0.0))
+            return
+
+        if self._leds_locked():
+            owner = self.led_owner
+            self._draw_status(ctx, "LEDs in use",
+                              "by " + owner.__class__.__name__, (1.0, 0.55, 0.0))
+            return
+
+        if not self._fw_warned and self.fw_status() == "bad":
+            self._draw_status(ctx, "Firmware %d.%d" % self.fw_version,
+                              "not supported: OK to go on", (1.0, 0.55, 0.0))
             return
 
         tile = self.tiles[self.idx]

@@ -10,23 +10,45 @@ Built to match the firmware in
 
 ## Features
 
-A carousel of tiles, navigated with **Left / Right**:
+A carousel of 13 tiles, navigated with **Left / Right**:
 
-| Tile        | What it does                                                                 |
-|-------------|------------------------------------------------------------------------------|
-| **Output**  | Switch between Pattern / Solid colour / Off.                                  |
-| **Pattern** | Choose one of the 10 firmware patterns (Solid, Chase, Rainbow, Twinkle, …).   |
-| **Palette** | Load one of the 8 predefined palettes; swatches show primary/secondary.       |
-| **Colour**  | Edit the primary (foreground) colour R/G/B. Defaults to white on black.       |
-| **Speed**   | Animation speed — **higher = faster** (the firmware register is inverted).    |
-| **LEDs**    | Active LED count (1–64).                                                      |
-| **Param 1** | Pattern-specific (see below); greyed out for patterns that ignore it.         |
-| **Reset**   | Restore the firmware defaults.                                                |
+| # | Tile | What it does |
+|---|------|--------------|
+| 1 | **Output** | Pattern / Solid (primary colour) / Off / Direct (the Matrix Editor's picture). |
+| 2 | **Pattern** | One of the 11 firmware patterns: Off, Solid, Chase, Blink, Alternate, Wipe, Twinkle, Rainbow, Rainbow Mtx, Retro Blink, Larson. |
+| 3 | **Settings** | The current pattern's own settings (see below); "n/a" for patterns without any. |
+| 4 | **Speed** | Animation speed, **higher = faster** (the firmware register is inverted). |
+| 5 | **LEDs** | Number of LEDs on the strip, 1–1000. |
+| 6 | **Matrix** | Matrix width in columns (1–64); shows the grid as columns × rows. |
+| 7 | **Palette Ed.** | Choose one of the 16 palette slots; **OK** opens it in the Colour tile. Slots 0 and 1 are the primary and secondary colours. |
+| 8 | **Colour** | Edit R, G, B of the chosen slot: **OK** picks the channel, **Up / Down** change it. Editing slot 0 previews the colour on the badge's LED ring. |
+| 9 | **Preset Pal.** | Load a predefined palette into the primary and secondary colours: User, Fire, Ocean, Forest, Party, Mono White, Rainbow, Heat. |
+| 10 | **Matrix Ed.** | Paint the strip pixel by pixel as a grid (switches Output to Direct); see below. |
+| 11 | **Fallback** | The pattern the Space Unicorn runs at power-on and after the idle timeout; the idle timeout (off, or 5–255 s in steps of 5); **OK** steps through them, then saves everything to the ATtiny's EEPROM. |
+| 12 | **Reset** | **OK** puts the firmware defaults back. |
+| 13 | **Firmware** | Firmware version read from the Space Unicorn (2.1+); "2.0 or older" if it has no version marker. A firmware the app doesn't support gets a notice at start (OK to go on). |
 
-**Param 1** is only meaningful for two patterns:
+**Settings** for each pattern (**OK** moves to the next one where there are two):
 
-* **Retro Blink** — number of LEDs flipped per frame (1–8).
-* **Rainbow Mtx** — grid wiring: **Row** (row-major) or **Zigzag** (serpentine).
+| Pattern | Settings |
+|---------|----------|
+| Chase | Tail, 1–8 |
+| Twinkle | Density, 1–8 |
+| Rainbow | Hue Step, 1–255 |
+| Rainbow Mtx | Wiring (Row or Zigzag), Columns 1–64 |
+| Retro Blink | Flips per frame, 1–8 |
+| Larson | Tail, 1–32 |
+
+Each pattern keeps its own settings, so switching patterns doesn't carry one pattern's value
+into another.
+
+**Matrix Editor:**
+
+* **OK** starts editing. The arrows move the cursor; **OK** paints the cell with the pen colour.
+* **Hold OK** to pick the pen: **Up / Down** go through the 16 palette colours (shown as a border
+  round the grid); **hold OK** again to keep it, or **F** to leave it unchanged.
+* **Hold F** erases the cell under the cursor. **F** goes back to the preview, where **Left /
+  Right** move on through the tiles.
 
 The badge's own 12-LED ring is left to its normal pattern, **except** on the
 Colour tile, where it previews the colour you are editing and is handed back when
@@ -34,12 +56,14 @@ you leave the tile or close the app.
 
 ## Controls
 
-* **Left / Right** — previous / next tile.
-* **Up / Down** — change the current tile's value.
-* **Confirm (OK)** — context action (cycle R→G→B on the Colour tile; trigger the
-  factory reset on the Reset tile).
-* **Cancel (F)** — exit the app. Reopen it from the **Apps** menu (the installed
+* **Left / Right**: previous / next tile.
+* **Up / Down**: change the current tile's value.
+* **OK**: the tile's action (open a palette slot, pick a colour channel, step through settings,
+  save, reset). A long hold of **OK** is used by the Matrix Editor.
+* **F**: leave a mode, or exit the app. Reopen it from the **Apps** menu (the installed
   copy) or by **re-inserting** the hexpansion (the resident copy auto-opens).
+* While another app is drawing on the strip (see below) the screen says **LEDs in use** and only
+  **F** works.
 
 ## How it's launched
 
@@ -67,6 +91,64 @@ The same `app.py` works whether it's launched resident or from `/apps`:
 2. **Without one** (manual `/apps` launch, or a breadboard before the EEPROM is
    programmed) — scans hexpansion ports 1–6 for a device at `0x40`.
 
+## Control through other apps (NeoPixel capability)
+
+The app provides the badge's
+[neopixels](https://tildagon.badge.emfcamp.org/capabilities/registry/neopixels/) and
+[merged_neopixels](https://tildagon.badge.emfcamp.org/capabilities/registry/merged_neopixels/)
+capabilities, so any app can draw on the Space Unicorn's strip the same way it would on
+any other NeoPixel hexpansion. The app must be running: the copy on the hexpansion's
+EEPROM starts when the hexpansion is plugged in, and on firmware with
+[badge-2024-software#321](https://github.com/emfcamp/badge-2024-software/pull/321) it keeps
+running after **F** (older firmware stops it).
+
+```python
+from system.capabilities.utils import get_running_apps_by_capability
+
+NEOPIXELS = "https://tildagon.badge.emfcamp.org/capabilities/registry/neopixels/"
+
+for led_app in get_running_apps_by_capability(NEOPIXELS):
+    if led_app.led_owner is None:
+        led_app.led_owner = self              # take the strip
+    if led_app.led_owner is self:
+        led_app.leds.fill((255, 0, 64))
+        led_app.leds[0] = (0, 255, 0)
+        led_app.leds.write()
+
+# ...and when you're done, hand it back:
+for led_app in get_running_apps_by_capability(NEOPIXELS):
+    if led_app.led_owner is self:
+        led_app.led_owner = None
+```
+
+* **`leds`** behaves like `neopixel.NeoPixel`: `len()`, `leds[i] = (r, g, b)`, `leds[i]`,
+  `fill()`, `write()`. Colours are 0–255, or floats 0.0–1.0 as fractions of full.
+  Each `write()` sends the frame in one I²C transaction.
+* **`led_owner`**: set it to your app before drawing and back to `None` when you're
+  finished. While another app holds it, the Space Unicorn's own screen shows **LEDs in
+  use** and its tiles do nothing. When the strip is handed back, the pattern, palette,
+  Direct-mode picture and idle timeout it had before are put back. A lease left behind
+  by an app that has stopped is dropped after about a second.
+* **`inner_leds`** is the whole strip, with the length set on the **LEDs** tile (at
+  most 352). `inner_leds.brightness` (0.0–1.0) dims every frame. This is a useful power
+  limit when the strip runs from the badge with nothing on the external power input.
+* **`LED_GROUPS`** and **`setup_led_group(name)`** (merged_neopixels) give `leds` a
+  logical layout, worked out from the LED count and the **Matrix** tile's columns:
+
+  | Group | `leds[i]` is |
+  |-------|--------------|
+  | `line` | LED *i* (the default) |
+  | `mirror` | LED *i* and its mirror image from the other end |
+  | `ring12` | one twelfth of the strip, to match the badge's 12-LED ring |
+  | `rows` | row *i* of the matrix |
+  | `columns` | column *i* of the matrix |
+  | `zigzag` | cell *i* in reading order on a serpentine-wired matrix |
+
+**Colours.** The hexpansion's firmware shows a picture from 16 palette colours (index 0
+is off), so a frame with up to **15 colours** (black is free) is shown exactly. A frame
+with more, such as a rainbow, is shown with the 15 most-used groups of similar colours,
+each as its average. Flat colours and simple effects look right; smooth fades show bands.
+
 ## Identity
 
 | Field            | Value                                   |
@@ -86,7 +168,7 @@ Build the bytecode once:
 
 ```powershell
 pip install mpy-cross        # one-time
-python -m mpy_cross app.py   # produces app.mpy
+python -m mpy_cross -march=xtensawin -O3 app.py   # produces app.mpy (-march needed: native code; same flags as the EMF registry)
 ```
 
 ### 1. Programme the EEPROM (resident, plug-and-play)
@@ -130,7 +212,8 @@ To register the hexpansion with EMF, copy `app.py` and `eeprom.json` to
 | `eeprom.json` | Hexpansion EEPROM manifest (registry format). |
 | `prepare_eeprom.py` | Write the EEPROM header + a fresh filesystem (M24256E). |
 | `mount_hexpansion.py` | Mount the existing EEPROM filesystem to copy/update the app. |
-| `metadata.json`, `tildagon.toml` | Metadata for the `/apps` install. |
+| `metadata.json`, `tildagon.toml` | Metadata for the `/apps` install (`tildagon.toml` also lists the capabilities for the app store). |
+| `tests/test_neopixels.py` | PC tests of the NeoPixel capability (`python3 tests/test_neopixels.py`), with stand-ins for the badge firmware. |
 
 ## Credits & references
 
