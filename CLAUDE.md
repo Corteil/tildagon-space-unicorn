@@ -110,6 +110,9 @@ Tile `left()` / `right()` methods return `True` to consume a directional press a
 
 ### NeoPixel capability
 
+The research and plan (how NeoPixels and capabilities work on the badge, firmware options for
+more colours, work order) are in `plans/NEOPIXEL_CAPABILITY.md`.
+
 `SpaceUnicornApp` provides the badge's `neopixels` and `merged_neopixels` capabilities
 (`CAP = ["@neopixels/", "@merged_neopixels/"]`; the contract is in the badge docs,
 `docs/capabilities/registry/neopixels.md` and `merged_neopixels.md`). Other apps find it with
