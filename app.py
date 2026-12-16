@@ -67,6 +67,7 @@ REG_IDLE_TO     = 0x07   # inactivity timeout in seconds (0 = disabled)
 REG_PARAM1      = 0x08   # pattern-specific parameter
 REG_PARAM2      = 0x09   # pattern-specific parameter (e.g. rainbow hue step)
 REG_PAL_SEL     = 0x0A   # 0 = user 16-colour, 1-7 = predefined palette
+REG_LED_TYPE    = 0x0B   # colour order + RGBW (firmware 2.2+), kept by the ATtiny
 
 REG_GLB_G       = 0x10   # primary colour — WS2812 G/R/B wire order
 REG_GLB_R       = 0x11
@@ -81,6 +82,34 @@ IDX_BASE        = 0x50   # 4-bit packed index buffer: 176 bytes = 352 LEDs
 REG_FW_MAJOR    = 0x0E   # firmware version, read-only (firmware 2.1+;
 REG_FW_MINOR    = 0x0F   # 2.0 and older have no marker and read 0x00 here)
 FW_MAJOR_OK     = 2      # this app drives the firmware 2.x register map
+
+# LED colour types (REG_LED_TYPE): bits 0-2 = the order the strip reads its
+# colour bytes in, bit 3 = RGBW (a fourth, white byte). The firmware does the
+# reordering, so colours everywhere else stay R, G, B.
+LED_ORDERS     = ("GRB", "RGB", "BRG", "RBG", "GBR", "BGR")   # 0 = GRB (WS2812)
+LED_RGBW       = 0x08
+LED_TYPE_FW    = (2, 2)  # first firmware with REG_LED_TYPE
+TEST_COLOURS   = (("Red", (255, 0, 0)), ("Green", (0, 255, 0)),
+                  ("Blue", (0, 0, 255)), ("White", (255, 255, 255)))
+
+
+def led_type_name(t):
+    """'GRB', 'RGBW' (RGB order + white) ..."""
+    o = t & 7
+    return (LED_ORDERS[o] if o < len(LED_ORDERS) else "GRB") + ("W" if t & LED_RGBW else "")
+
+
+def colour_test_colour(order, step):
+    """Which colour (0 = R, 1 = G, 2 = B) to light so that, with the strip
+    set to `order`, wire byte `step` is the one that comes on: the X-mass
+    lights' "Set colours" method."""
+    return "RGB".index(order[step])
+
+
+def order_from_answers(seen):
+    """Two answers (the colours seen for wire bytes 1 and 2, e.g. "BR") ->
+    the strip's order ("BRG"); the third byte is the colour left over."""
+    return seen + [c for c in "RGB" if c not in seen][0]
 
 CTRL_RST        = 0x01
 CTRL_PAT_EN     = 0x04
@@ -175,7 +204,8 @@ TILE_PAL_PRE  = 8
 TILE_MTX_ED   = 9
 TILE_FALLBACK = 10
 TILE_RESET    = 11
-TILE_FIRMWARE = 12
+TILE_LED_TYPE = 12
+TILE_FIRMWARE = 13
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1184,6 +1214,166 @@ class ResetTile(Tile):
 
 
 # ---------------------------------------------------------------------------
+# LED type tile: colour order, RGBW, colour test and "Set colours"
+# ---------------------------------------------------------------------------
+
+class LedTypeTile(Tile):
+    """OK steps through Order / Type / Test / Set colours.
+
+    Set colours (the X-mass lights' method): the whole strip lights one wire
+    byte at a time and asks which colour is seen. Two answers give the
+    order; the third byte is what is left. While Test or the questions are
+    on screen the strip shows a solid test colour; leaving puts the output
+    back."""
+
+    title = "LED Type"
+    value_font_size = 26
+    _ORDER, _TYPE, _TEST, _SET = range(4)
+
+    def __init__(self, a):
+        super().__init__(a)
+        self.sub = self._ORDER
+        self.test = 0          # TEST_COLOURS index shown in Test
+        self.seen = None       # Set colours: answers so far ("", "R", ...)
+        self.pick = 0          # Set colours: answer being chosen (0-2 = R/G/B)
+        self.done = None       # order just found, shown until the next press
+        self.lit = False       # the strip shows a test colour
+
+    def _ok(self):
+        return self.a.led_type is not None
+
+    def _order(self):
+        return LED_ORDERS[self.a.led_type & 7] if (self.a.led_type & 7) < 6 else "GRB"
+
+    # -- the strip ------------------------------------------------------------
+    def _light(self, rgb):
+        a = self.a
+        r, g, b = rgb
+        try:
+            a.i2c.writeto_mem(ADDR, REG_GLB_G, bytes([g, r, b]))
+        except Exception:
+            a.connected = False
+            return
+        a.write_reg(REG_PATTERN, 1)            # Solid
+        a.write_reg(REG_CTRL, CTRL_PAT_EN)
+        a._px_active = False                   # Ring: its next frame takes Direct mode again
+        a.led_test = True                      # and the mirror waits meanwhile
+        self.lit = True
+
+    def _unlight(self):
+        if self.lit:
+            self.lit = False
+            self.a.led_test = False
+            self.a.write_primary()
+            self.a.apply_output()
+
+    def _light_question(self):
+        c = colour_test_colour(self._order(), len(self.seen))
+        self._light(TEST_COLOURS[c][1])
+
+    def _set_type(self, t):
+        self.a.led_type = t
+        self.a.write_reg(REG_LED_TYPE, t)
+
+    def _letters_left(self):
+        return [c for c in "RGB" if c not in self.seen]
+
+    # -- Tile ---------------------------------------------------------------------
+    def value(self):
+        if not self._ok():
+            return "needs fw 2.2"
+        if self.seen is not None:
+            return "Seen: " + TEST_COLOURS["RGB".index(self._letters_left()[self.pick])][0]
+        if self.sub == self._ORDER:
+            return "Order: " + self._order()
+        if self.sub == self._TYPE:
+            return "Type: " + ("RGBW" if self.a.led_type & LED_RGBW else "RGB")
+        if self.sub == self._TEST:
+            return "Test: " + TEST_COLOURS[self.test][0]
+        if self.done:
+            return "Set: " + self.done
+        return "Set colours"
+
+    def value_colour(self):
+        if not self._ok():
+            return (0.4, 0.42, 0.48)
+        if self.seen is not None:
+            return TEST_COLOURS["RGB".index(self._letters_left()[self.pick])][1]
+        if self.sub == self._SET:
+            return (0.0, 0.8, 0.55) if self.done else (1.0, 0.55, 0.0)
+        return (1, 1, 1)
+
+    def _step(self, d):
+        if not self._ok():
+            return
+        a = self.a
+        self.done = None
+        if self.seen is not None:
+            self.pick = (self.pick + d) % len(self._letters_left())
+        elif self.sub == self._ORDER:
+            o = (a.led_type & 7) if (a.led_type & 7) < 6 else 0
+            self._set_type((a.led_type & LED_RGBW) | ((o + d) % len(LED_ORDERS)))
+        elif self.sub == self._TYPE:
+            self._set_type(a.led_type ^ LED_RGBW)
+        elif self.sub == self._TEST:
+            self.test = (self.test + d) % len(TEST_COLOURS)
+            self._light(TEST_COLOURS[self.test][1])
+        else:                                   # Set colours: start the questions
+            self.seen = ""
+            self.pick = 0
+            self._light_question()
+
+    def up(self):   self._step(-1)
+    def down(self): self._step(1)
+
+    def confirm(self):
+        if not self._ok():
+            return
+        if self.seen is not None:
+            self.seen += self._letters_left()[self.pick]
+            self.pick = 0
+            if len(self.seen) < 2:
+                self._light_question()
+                return
+            order = order_from_answers(self.seen)
+            self.seen = None
+            self._set_type((self.a.led_type & LED_RGBW) | LED_ORDERS.index(order))
+            self.done = order
+            self._light(TEST_COLOURS[0][1])     # should now be red
+            return
+        self.done = None
+        self.sub = (self.sub + 1) % 4
+        if self.sub == self._TEST:
+            self._light(TEST_COLOURS[self.test][1])
+        else:
+            self._unlight()
+
+    def cancel(self):
+        if self.seen is not None:
+            self.seen = None
+            self._unlight()
+            return True
+        return False
+
+    def on_leave(self):
+        self.seen = None
+        self.done = None
+        self.sub = self._ORDER
+        self._unlight()
+
+    def hint(self):
+        if not self._ok():
+            return "colour order needs fw 2.2"
+        if self.seen is not None:
+            return "Q%d of 2: colour lit? ▲▼ OK" % (len(self.seen) + 1)
+        if self.sub == self._SET:
+            return "should be red  OK next" if self.done else "▲▼ start  OK next"
+        if self.sub == self._TEST:
+            return "▲▼ colour  OK next"
+        return "OK next  ▲▼ change"
+
+
+# ---------------------------------------------------------------------------
 # Firmware tile
 # ---------------------------------------------------------------------------
 
@@ -1376,6 +1566,7 @@ class SpaceUnicornApp(app.App):
         self._mirror_ring = bytearray(36)
         self._mirror_last = None      # last ring frame sent (None = send next)
         self._mirror_wait = 0
+        self.led_test     = False     # LED Type tile is showing a test colour
         self._px_had_owner = False  # an app held the lease while it was
         self._owner_check = 0
         self._rebuild_leds()
@@ -1393,7 +1584,8 @@ class SpaceUnicornApp(app.App):
             MatrixEditorTile(self),      # TILE_MTX_ED   = 9
             FallbackTile(self),          # TILE_FALLBACK = 10
             ResetTile(self),             # TILE_RESET    = 11
-            FirmwareTile(self),          # TILE_FIRMWARE = 12
+            LedTypeTile(self),           # TILE_LED_TYPE = 12
+            FirmwareTile(self),          # TILE_FIRMWARE = 13
         ]
         self.idx = 0
 
@@ -1522,6 +1714,8 @@ class SpaceUnicornApp(app.App):
         self.param1       = self.read_reg(REG_PARAM1, 1)
         self.param2       = self.read_reg(REG_PARAM2, 5)
         self.pal_sel      = self.read_reg(REG_PAL_SEL, 0)
+        # None = firmware without LED types (before 2.2): the tile says so
+        self.led_type = self.read_reg(REG_LED_TYPE, 0) if self.fw_version >= LED_TYPE_FW else None
         self._seed_pattern_params(self.pattern)
 
         # Colours — read in R/G/B order from the separate register addresses
@@ -1858,7 +2052,7 @@ class SpaceUnicornApp(app.App):
         """Ring output: copy badge LEDs 1-12 onto the strip. Runs in
         background_update, so it carries on with the app closed or minimised;
         pauses while another app holds the strip."""
-        if (self.output != OUT_RING or self._host is not self or not self.connected
+        if (self.output != OUT_RING or self.led_test or self._host is not self or not self.connected
                 or self._led_owner not in (None, self)):
             return
         self._mirror_wait -= delta

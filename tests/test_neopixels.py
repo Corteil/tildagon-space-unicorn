@@ -704,5 +704,156 @@ class RingMirrorTests(unittest.TestCase):
         self.assertEqual(UNICORN.shown()[0][1], 50)         # green from the ring, x1
 
 
+# -- LED colour types ------------------------------------------------------------
+
+ORDERS = ("GRB", "RGB", "BRG", "RBG", "GBR", "BGR")    # firmware led_type.h, 0-5
+
+
+def firmware_wire(t, rgb):
+    """What firmware 2.2 sends for colour rgb with REG_LED_TYPE t (led_type.h)."""
+    o = ORDERS[t & 7] if (t & 7) < 6 else "GRB"
+    v = dict(zip("RGB", rgb))
+    if t & 8:                                           # RGBW: white part to W
+        w = min(rgb)
+        v = {k: x - w for k, x in v.items()}
+        return [v[c] for c in o] + [w]
+    return [v[c] for c in o]
+
+
+def strip_shows(wiring):
+    """The colour a person sees on a strip wired `wiring` (e.g. "BRG": the
+    first byte drives blue) while the hexpansion shows the Solid primary."""
+    g, r, b = UNICORN.regs[0x10:0x13]
+    wire = firmware_wire(UNICORN.regs[0x0B], (r, g, b))
+    seen = {"R": 0, "G": 0, "B": 0}
+    for k, c in enumerate(wiring):
+        seen[c] = wire[k]
+    return seen["R"], seen["G"], seen["B"]
+
+
+NAMES = {(255, 0, 0): "Red", (0, 255, 0): "Green", (0, 0, 255): "Blue"}
+
+
+class LedTypeTests(unittest.TestCase):
+    """REG_LED_TYPE and the LED Type tile, with the X-mass lights' tests:
+    colour orders against the firmware's bytes, and "Set colours" (light one
+    wire byte at a time, say what is seen) finding every wiring."""
+
+    def setUp(self):
+        SCHED.apps.clear()
+        SETTINGS.clear()
+        fresh_device(n_leds=8)
+        UNICORN.regs[0x0E], UNICORN.regs[0x0F] = 2, 2
+        self.a = make_app()
+        self.t = self.a.tiles[ua.TILE_LED_TYPE]
+
+    def to_sub(self, sub):
+        while self.t.sub != sub:
+            self.t.confirm()
+
+    def test_orders_match_the_firmware(self):
+        # the app's names for 0-5 are the firmware's (led_type.h), red at full
+        # lands where its letter is, as the X-mass lights' driver test
+        self.assertEqual(ua.LED_ORDERS, ORDERS)
+        for i, o in enumerate(ORDERS):
+            self.assertEqual(firmware_wire(i, (255, 0, 0)), [255 if c == "R" else 0 for c in o], o)
+        self.assertEqual(firmware_wire(0, (10, 20, 30)), [20, 10, 30])            # WS2812 GRB
+        self.assertEqual(firmware_wire(8 | 1, (200, 120, 50)), [150, 70, 0, 50])  # RGBW
+
+    def test_order_from_answers(self):
+        for o in ORDERS:
+            self.assertEqual(ua.order_from_answers(o[:2]), o)
+
+    def test_set_colours_finds_every_wiring(self):
+        for start in range(6):
+            for wiring in ORDERS:
+                with self.subTest(start=ORDERS[start], wiring=wiring):
+                    self.a.led_type = start
+                    UNICORN.regs[0x0B] = start
+                    self.t.on_leave()
+                    self.to_sub(self.t._SET)
+                    self.t.down()                                   # start the questions
+                    for q in range(2):
+                        seen = NAMES[strip_shows(wiring)]           # one wire byte at full
+                        while self.t.value() != "Seen: " + seen:
+                            self.t.down()
+                        self.t.confirm()
+                    self.assertEqual(UNICORN.regs[0x0B], ORDERS.index(wiring))
+                    self.assertEqual(self.t.value(), "Set: " + wiring)
+                    self.assertEqual(strip_shows(wiring), (255, 0, 0))     # "should be red"
+                    for rgb in ((0, 255, 0), (0, 0, 255), (10, 20, 30)):  # and right from now on
+                        UNICORN.regs[0x10:0x13] = bytes([rgb[1], rgb[0], rgb[2]])
+                        self.assertEqual(strip_shows(wiring), rgb)
+
+    def test_set_colours_keeps_rgbw(self):
+        UNICORN.regs[0x0B] = self.a.led_type = 8 | 0
+        self.to_sub(self.t._SET)
+        self.t.down()
+        for _ in range(2):
+            self.t.confirm()                                        # first choice each time
+        self.assertEqual(UNICORN.regs[0x0B] & 8, 8)
+
+    def test_order_and_type_settings(self):
+        self.assertEqual(self.t.value(), "Order: GRB")
+        self.t.down()
+        self.assertEqual((self.t.value(), UNICORN.regs[0x0B]), ("Order: RGB", 1))
+        self.t.up(); self.t.up()
+        self.assertEqual((self.t.value(), UNICORN.regs[0x0B]), ("Order: BGR", 5))
+        self.t.confirm()
+        self.assertEqual(self.t.value(), "Type: RGB")
+        self.t.down()
+        self.assertEqual((self.t.value(), UNICORN.regs[0x0B]), ("Type: RGBW", 8 | 5))
+        self.assertEqual(ua.led_type_name(UNICORN.regs[0x0B]), "BGRW")
+
+    def test_test_colours_then_output_back(self):
+        self.a.output = ua.OUT_PATTERN
+        self.a.apply_output()
+        self.to_sub(self.t._TEST)
+        self.assertEqual((UNICORN.regs[0x01], strip_shows("GRB")), (1, (255, 0, 0)))
+        for name, rgb in (("Green", (0, 255, 0)), ("Blue", (0, 0, 255)), ("White", (255, 255, 255))):
+            self.t.down()
+            self.assertEqual((self.t.value(), strip_shows("GRB")), ("Test: " + name, rgb))
+        self.t.on_leave()
+        self.assertEqual(UNICORN.regs[0x01], self.a.pattern)       # pattern back
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_PAT_EN)
+        g, r, b = UNICORN.regs[0x10:0x13]
+        self.assertEqual([r, g, b], list(self.a.prim))             # primary colour back
+
+    def test_cancel_stops_the_questions(self):
+        self.to_sub(self.t._SET)
+        self.t.down()
+        self.assertTrue(self.t.cancel())
+        self.assertEqual(self.t.value(), "Set colours")
+        self.assertEqual(UNICORN.regs[0x0B], 0)
+        self.assertFalse(self.t.cancel())                          # F works as usual again
+
+    def test_ring_mirror_waits_during_a_test(self):
+        RING[:] = [(0, 0, 0)] + [(0, 0, 90)] * 12 + [(0, 0, 0)] * 6
+        self.a.output = ua.OUT_RING
+        self.a.apply_output()
+        tick(self.a, 60)
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_IDX_EN)
+        self.to_sub(self.t._TEST)
+        RING[1] = (90, 0, 0)
+        tick(self.a, 60)
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_PAT_EN)      # test colour stays
+        self.t.on_leave()
+        tick(self.a, 60)
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_IDX_EN)      # mirror again
+        self.assertEqual(UNICORN.shown()[0], (90, 0, 0))
+
+    def test_older_firmware_has_no_led_type(self):
+        SCHED.apps.clear()
+        fresh_device()
+        UNICORN.regs[0x0E], UNICORN.regs[0x0F] = 2, 1
+        a = make_app()
+        t = a.tiles[ua.TILE_LED_TYPE]
+        self.assertIsNone(a.led_type)
+        self.assertEqual(t.value(), "needs fw 2.2")
+        before = UNICORN.writes
+        t.down(); t.confirm(); t.up()
+        self.assertEqual(UNICORN.writes, before)
+
+
 if __name__ == "__main__":
     unittest.main()
