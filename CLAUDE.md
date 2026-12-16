@@ -14,8 +14,12 @@ Compile `app.py` to bytecode (required once before deploying):
 
 ```powershell
 pip install mpy-cross
-python -m mpy_cross app.py   # produces app.mpy
+python -m mpy_cross -march=xtensawin app.py   # produces app.mpy
 ```
+
+`-march=xtensawin` (the badge's ESP32-S3) is required: `pack()` uses `@micropython.native`, and
+without it mpy-cross stops with "invalid arch". Native code makes app.mpy about 26 KB, which fills
+most of the 32 KB EEPROM: delete the old app.mpy before copying the new one.
 
 ## Deploying to the badge
 
@@ -124,9 +128,12 @@ and gradient modes, measurements to make) is planned in `plans/I2C_THROUGHPUT.md
 `get_running_apps_by_capability(...)`, take `led_owner`, draw through `leds` and hand it back.
 
 - `UnicornPixels` (`inner_leds`) is NeoPixel-shaped and keeps R,G,B on the badge. `write()` picks
-  up to 15 colours for the frame (`frame_palette`: exact if 15 or fewer, else the 15 most-used
-  2-bit-per-channel groups, averaged) and sends palette slots 1-15 plus the index buffer in one
-  write from 0x23 to 0xFF. At most 352 LEDs (`IDX_MAX_LEDS`). `brightness` scales the frame.
+  up to 15 colours for the frame (`pack()`: exact if 15 or fewer, else `_pack_grouped()` keeps the
+  15 most-used 2-bit-per-channel groups, averaged) and sends palette slots 1-15 plus the index buffer
+  in one write from 0x23 to 0xFF. At most 352 LEDs (`IDX_MAX_LEDS`). `brightness` scales the frame.
+  `pack()` is whole-number only and reuses scratch lists made in `__init__` (no dicts or keyed sorts
+  per frame; that made many-colour frames slow on the badge). `tests/reference_pack.py` keeps the old
+  version, and a test checks the new one gives the same bytes on 400 random frames.
 - The first frame switches the ATtiny to Direct mode with no idle timeout (`_px_take`). When the
   lease goes back to `None`, or its holder stops (checked every `OWNER_CHECK_MS`),
   `_check_leds` restores the palette, idle timeout and output (`_px_restore`). It runs in

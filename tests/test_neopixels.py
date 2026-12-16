@@ -134,6 +134,7 @@ def install_stubs():
     mod("app", App=App)
     mod("machine", I2C=FakeI2C)
     mod("neopixel", MergedNeoPixel=MergedNeoPixel)
+    mod("micropython", native=lambda f: f, viper=lambda f: f)
     mod("events")
     mod("events.input", Buttons=FakeButtons,
         BUTTON_TYPES={k: k for k in ("UP", "DOWN", "LEFT", "RIGHT", "CONFIRM", "CANCEL")})
@@ -515,6 +516,71 @@ class EightLedTests(unittest.TestCase):
             self.a.leds[i] = (i * 20, 0, 0)
         self.a.leds.write()
         self.assertEqual(UNICORN.regs[0x00], ua.CTRL_IDX_EN)
+
+
+class PackMatchesReferenceTests(unittest.TestCase):
+    """The faster pack() must give exactly what the old one did."""
+
+    def setUp(self):
+        SCHED.apps.clear()
+        fresh_device()
+        self.a = make_app()
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import reference_pack
+        self.ref = reference_pack
+
+    def reference(self, px):
+        fake = types.SimpleNamespace(n=px.n, buf=bytes(px.buf),
+                                     _out=bytearray(len(px._out)),
+                                     brightness=px.brightness)
+        length = self.ref.reference_pack(fake)
+        return bytes(fake._out[:length])
+
+    def check(self, px, label):
+        length = px.pack()
+        self.assertEqual(bytes(px._out[:length]), self.reference(px), label)
+
+    def test_random_frames(self):
+        import random
+        rnd = random.Random(1234)
+        px = self.a.inner_leds
+        for trial in range(400):
+            n = rnd.choice((1, 2, 7, 8, 15, 16, 17, 33, 64, 128, 176, 351, 352))
+            px.resize(n)
+            kind = trial % 5
+            if kind == 0:           # few colours
+                cols = [tuple(rnd.randrange(256) for _ in range(3))
+                        for _ in range(rnd.randrange(1, 16))]
+            elif kind == 1:         # exactly 15 or 16 colours
+                cols = [tuple(rnd.randrange(256) for _ in range(3))
+                        for _ in range(rnd.choice((15, 16)))]
+            elif kind == 2:         # many colours with black mixed in
+                cols = [tuple(rnd.randrange(256) for _ in range(3))
+                        for _ in range(40)] + [(0, 0, 0)] * 10
+            elif kind == 3:         # dim colours, many near black / ties
+                cols = [tuple(rnd.randrange(4) * 64 + rnd.randrange(2)
+                              for _ in range(3)) for _ in range(30)]
+            else:                   # a rainbow
+                cols = None
+            for i in range(n):
+                if cols is None:
+                    h = (i * 6 * 256 // n) + trial
+                    seg, f = (h >> 8) % 6, h & 0xFF
+                    px[i] = [(255, f, 0), (255 - f, 255, 0), (0, 255, f),
+                             (0, 255 - f, 255), (f, 0, 255), (255, 0, 255 - f)][seg]
+                else:
+                    px[i] = cols[rnd.randrange(len(cols))]
+            px.brightness = rnd.choice((1.0, 1.0, 0.5, 0.25, 0.0))
+            self.check(px, "trial %d n %d kind %d" % (trial, n, kind))
+
+    def test_all_black_and_single_pixel(self):
+        px = self.a.inner_leds
+        px.resize(10)
+        px.fill((0, 0, 0))
+        self.check(px, "black")
+        px.resize(1)
+        px[0] = (1, 2, 3)
+        self.check(px, "one pixel")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ import time
 import math
 
 import neopixel
+import micropython   # @micropython.native on pack(): build with -march=xtensawin
 from machine import I2C
 from events.input import Buttons, BUTTON_TYPES
 from tildagonos import tildagonos
@@ -241,57 +242,6 @@ def _nearest(key, pal):
     return best
 
 
-def frame_palette(buf, n):
-    """Pick the palette for a frame of n pixels in buf (R, G, B bytes).
-
-    Returns (pal, lut): pal is up to 15 colours as 0xRRGGBB, lut maps every
-    non-black colour in the frame to its 1-based palette index."""
-    counts = {}
-    for i in range(n):
-        j = 3 * i
-        key = (buf[j] << 16) | (buf[j + 1] << 8) | buf[j + 2]
-        if key:
-            counts[key] = counts.get(key, 0) + 1
-
-    if len(counts) <= N_PX_COLOURS:
-        pal = list(counts)
-        lut = {}
-        for i, key in enumerate(pal):
-            lut[key] = i + 1
-        return pal, lut
-
-    # Too many colours: group them by the top two bits of each channel (64
-    # groups), keep the 15 groups with most pixels, each shown as the average
-    # of its members; a colour in a group that wasn't kept goes to the nearest.
-    groups = {}
-    for key, c in counts.items():
-        r = key >> 16
-        g = (key >> 8) & 0xFF
-        b = key & 0xFF
-        gk = ((r >> 6) << 4) | ((g >> 6) << 2) | (b >> 6)
-        e = groups.get(gk)
-        if e is None:
-            groups[gk] = [c, r * c, g * c, b * c]
-        else:
-            e[0] += c
-            e[1] += r * c
-            e[2] += g * c
-            e[3] += b * c
-    top = sorted(groups.items(), key=lambda kv: -kv[1][0])[:N_PX_COLOURS]
-    pal = []
-    group_idx = {}
-    for i, (gk, e) in enumerate(top):
-        c = e[0]
-        pal.append(((e[1] // c) << 16) | ((e[2] // c) << 8) | (e[3] // c))
-        group_idx[gk] = i + 1
-    lut = {}
-    for key in counts:
-        gk = (((key >> 16) >> 6) << 4) | ((((key >> 8) & 0xFF) >> 6) << 2) | ((key & 0xFF) >> 6)
-        idx = group_idx.get(gk)
-        lut[key] = idx if idx is not None else _nearest(key, pal)
-    return pal, lut
-
-
 class UnicornPixels:
     """The Space Unicorn's strip, shaped like neopixel.NeoPixel: n, len(),
     [i] = (r, g, b), [i], fill(), write(). Colours are kept here in R, G, B
@@ -308,6 +258,20 @@ class UnicornPixels:
         # Palette slots 1-15 (45 bytes) then the index buffer, contiguous from
         # 0x23 to 0xFF so one write carries the whole frame.
         self._out = bytearray(3 * N_PX_COLOURS + IDX_MAX_LEDS // 2)
+        self._zeros = bytes(IDX_MAX_LEDS // 2)
+        # Scratch space for pack(), made once so a frame allocates (almost)
+        # nothing: the palette, and per colour group (top two bits of R, G, B:
+        # 64 groups) the pixel count, channel sums, first-seen order and the
+        # palette slot it got.
+        self._pal = []
+        self._gn = [0] * 64
+        self._gr = [0] * 64
+        self._gg = [0] * 64
+        self._gb = [0] * 64
+        self._gslot = bytearray(64)
+        self._gorder = []
+        self._bri_src = None
+        self._bri = 256
         self.resize(n)
 
     def resize(self, n):
@@ -350,31 +314,141 @@ class UnicornPixels:
             buf[j + 1] = g
             buf[j + 2] = b
 
+    @micropython.native
     def pack(self):
-        """Fill the output buffer for the current frame; returns its length."""
+        """Fill the output buffer for the current frame; returns its length.
+
+        Palette (slots 1-15) then the 4-bit index of every pixel; black is
+        index 0 (off). With 15 colours or fewer the palette is exact, in the
+        order the colours first appear. With more, the colours are grouped by
+        the top two bits of each channel (64 groups); the 15 groups with most
+        pixels are kept (ties: the group seen first), each shown as the
+        average of its pixels, and a pixel in a group that wasn't kept gets
+        the nearest kept colour. Whole numbers only, no dicts or sorting
+        with a key, so a frame allocates next to nothing."""
         n = self.n
         buf = self.buf
         out = self._out
-        pal, lut = frame_palette(buf, n)
-        bri = int(clamp(self.brightness, 0.0, 1.0) * 256)
-        for i in range(N_PX_COLOURS):
-            p = pal[i] if i < len(pal) else 0
-            j = 3 * i                                  # wire order G, R, B
-            out[j]     = (((p >> 8) & 0xFF) * bri) >> 8
-            out[j + 1] = ((p >> 16) * bri) >> 8
-            out[j + 2] = ((p & 0xFF) * bri) >> 8
         base = 3 * N_PX_COLOURS
         nbytes = (n + 1) // 2
-        for k in range(base, base + nbytes):
-            out[k] = 0
+        mv = memoryview(out)
+        zeros = memoryview(self._zeros)
+        mv[base:base + nbytes] = zeros[:nbytes]
+        pal = self._pal
+        del pal[:]
+
+        # Pass 1: exact palette, indices written as we go. Stops at a 16th
+        # colour.
+        exact = True
+        last_key = -1
+        last_idx = 0
         for i in range(n):
             j = 3 * i
             key = (buf[j] << 16) | (buf[j + 1] << 8) | buf[j + 2]
-            if key:
-                idx = lut[key]
-                k = base + (i >> 1)
-                out[k] |= (idx << 4) if (i & 1) else idx
+            if not key:
+                continue
+            if key != last_key:
+                if key in pal:
+                    last_idx = pal.index(key) + 1
+                elif len(pal) < N_PX_COLOURS:
+                    pal.append(key)
+                    last_idx = len(pal)
+                else:
+                    exact = False
+                    break
+                last_key = key
+            k = base + (i >> 1)
+            if i & 1:
+                out[k] |= last_idx << 4
+            else:
+                out[k] |= last_idx
+
+        if not exact:
+            self._pack_grouped(n, buf, out, base, nbytes, mv, zeros, pal)
+
+        # Palette bytes in wire order G, R, B, scaled by the brightness
+        bv = self.brightness
+        if bv is not self._bri_src:
+            self._bri_src = bv
+            self._bri = int(clamp(bv, 0.0, 1.0) * 256)
+        bri = self._bri
+        np_ = len(pal)
+        for i in range(N_PX_COLOURS):
+            p = pal[i] if i < np_ else 0
+            j = 3 * i
+            out[j]     = (((p >> 8) & 0xFF) * bri) >> 8
+            out[j + 1] = ((p >> 16) * bri) >> 8
+            out[j + 2] = ((p & 0xFF) * bri) >> 8
         return base + nbytes
+
+    @micropython.native
+    def _pack_grouped(self, n, buf, out, base, nbytes, mv, zeros, pal):
+        """pack() for a frame with more than 15 colours (see pack())."""
+        gn = self._gn
+        gr = self._gr
+        gg = self._gg
+        gb = self._gb
+        gslot = self._gslot
+        order = self._gorder
+        for g in range(64):
+            gn[g] = 0
+            gr[g] = 0
+            gg[g] = 0
+            gb[g] = 0
+            gslot[g] = 0
+        del order[:]
+
+        # Count pixels and sum channels per group, noting first-seen order
+        for i in range(n):
+            j = 3 * i
+            r = buf[j]
+            g = buf[j + 1]
+            b = buf[j + 2]
+            if not (r | g | b):
+                continue
+            gk = ((r >> 6) << 4) | ((g >> 6) << 2) | (b >> 6)
+            if not gn[gk]:
+                order.append(gk)
+            gn[gk] += 1
+            gr[gk] += r
+            gg[gk] += g
+            gb[gk] += b
+
+        # Most pixels first; ties keep first-seen order (rank packs the count
+        # above 127 - position, so a plain descending sort of ints does it)
+        rank = [(gn[gk] << 7) | (127 - pos) for pos, gk in enumerate(order)]
+        rank.sort(reverse=True)
+        del pal[:]
+        for i in range(min(N_PX_COLOURS, len(rank))):
+            gk = order[127 - (rank[i] & 127)]
+            c = gn[gk]
+            pal.append(((gr[gk] // c) << 16) | ((gg[gk] // c) << 8) | (gb[gk] // c))
+            gslot[gk] = i + 1
+
+        # Indices: the pixel's group slot, else the nearest kept colour
+        mv[base:base + nbytes] = zeros[:nbytes]
+        near = None
+        for i in range(n):
+            j = 3 * i
+            r = buf[j]
+            g = buf[j + 1]
+            b = buf[j + 2]
+            if not (r | g | b):
+                continue
+            idx = gslot[((r >> 6) << 4) | ((g >> 6) << 2) | (b >> 6)]
+            if not idx:
+                key = (r << 16) | (g << 8) | b
+                if near is None:
+                    near = {}
+                idx = near.get(key, 0)
+                if not idx:
+                    idx = _nearest(key, pal)
+                    near[key] = idx
+            k = base + (i >> 1)
+            if i & 1:
+                out[k] |= idx << 4
+            else:
+                out[k] |= idx
 
     def write(self):
         a = self.a

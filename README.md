@@ -145,7 +145,7 @@ Build the bytecode once:
 
 ```powershell
 pip install mpy-cross        # one-time
-python -m mpy_cross app.py   # produces app.mpy
+python -m mpy_cross -march=xtensawin app.py   # produces app.mpy (-march needed: native code)
 ```
 
 ### 1. Programme the EEPROM (resident, plug-and-play)
