@@ -106,7 +106,7 @@ Tile `left()` / `right()` methods return `True` to consume a directional press a
 
 | # | Tile | Controls |
 |---|------|----------|
-| 0 | `OutputTile` | Pattern / Solid / Off / Direct (index buffer) |
+| 0 | `OutputTile` | Pattern / Solid / Off / Direct (index buffer) / Ring (badge ring mirror) |
 | 1 | `PatternTile` | Active pattern (0–10) |
 | 2 | `SpeedTile` | REG_SPEED — UI shows `256 - register` so higher = faster |
 | 3 | `LEDsTile` | 16-bit N_LEDS (1–1000) |
@@ -152,6 +152,15 @@ and gradient modes, measurements to make) is planned in `plans/I2C_THROUGHPUT.md
 - The badge reads `CAP` for any app with no `tildagon.json`. `tildagon.toml` repeats the
   capabilities for the app store; keep `[[metadata.providedCapabilities]]` at the end of the file,
   or the keys after it would land in that table.
+- **Ring mirror** (`OUT_RING`, `_mirror()` in `background_update`): reads `tildagonos.leds[1..12]`,
+  scales by the gain (`MIRROR_GAINS`, default x1 = `MIRROR_GAIN_DEFAULT`; 0 = Auto = 1 /
+  `pattern_brightness`, which defaults to 0.1), maps strip
+  LED i to ring LED `i * 12 // n`, and writes through `inner_leds` (the capability's pixel path) only
+  when the ring changed, at most every `MIRROR_MS`, slower if a write is slow (cost × 3). It is the
+  provider using its own strip (`led_owner` None), so another app's lease pauses it and its restore
+  (`apply_output`) resumes it. Leaving Ring puts the palette and idle timeout back. Ring mode
+  (`space_unicorn_ring`) and the gain (`space_unicorn_gain`) live in the badge's `settings`, since
+  the ATtiny can't know about a badge-side mode.
 - The PCB is not being changed (Brian, 2026-12-16): the badge can only reach the strip over I²C,
   through the ATtiny.
 
