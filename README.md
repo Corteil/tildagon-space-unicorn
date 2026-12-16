@@ -67,6 +67,64 @@ The same `app.py` works whether it's launched resident or from `/apps`:
 2. **Without one** (manual `/apps` launch, or a breadboard before the EEPROM is
    programmed) — scans hexpansion ports 1–6 for a device at `0x40`.
 
+## Control through other apps (NeoPixel capability)
+
+The app provides the badge's
+[neopixels](https://tildagon.badge.emfcamp.org/capabilities/registry/neopixels/) and
+[merged_neopixels](https://tildagon.badge.emfcamp.org/capabilities/registry/merged_neopixels/)
+capabilities, so any app can draw on the Space Unicorn's strip the same way it would on
+any other NeoPixel hexpansion. The app must be running: the copy on the hexpansion's
+EEPROM starts when the hexpansion is plugged in, and on firmware with
+[badge-2024-software#321](https://github.com/emfcamp/badge-2024-software/pull/321) it keeps
+running after **F** (older firmware stops it).
+
+```python
+from system.capabilities.utils import get_running_apps_by_capability
+
+NEOPIXELS = "https://tildagon.badge.emfcamp.org/capabilities/registry/neopixels/"
+
+for led_app in get_running_apps_by_capability(NEOPIXELS):
+    if led_app.led_owner is None:
+        led_app.led_owner = self              # take the strip
+    if led_app.led_owner is self:
+        led_app.leds.fill((255, 0, 64))
+        led_app.leds[0] = (0, 255, 0)
+        led_app.leds.write()
+
+# ...and when you're done, hand it back:
+for led_app in get_running_apps_by_capability(NEOPIXELS):
+    if led_app.led_owner is self:
+        led_app.led_owner = None
+```
+
+* **`leds`** behaves like `neopixel.NeoPixel`: `len()`, `leds[i] = (r, g, b)`, `leds[i]`,
+  `fill()`, `write()`. Colours are 0–255, or floats 0.0–1.0 as fractions of full.
+  Each `write()` sends the frame in one I²C transaction.
+* **`led_owner`**: set it to your app before drawing and back to `None` when you're
+  finished. While another app holds it, the Space Unicorn's own screen shows **LEDs in
+  use** and its tiles do nothing. When the strip is handed back, the pattern, palette,
+  Direct-mode picture and idle timeout it had before are put back. A lease left behind
+  by an app that has stopped is dropped after about a second.
+* **`inner_leds`** is the whole strip, with the length set on the **LEDs** tile (at
+  most 352). `inner_leds.brightness` (0.0–1.0) dims every frame. This is a useful power
+  limit when the strip runs from the badge with nothing on the external power input.
+* **`LED_GROUPS`** and **`setup_led_group(name)`** (merged_neopixels) give `leds` a
+  logical layout, worked out from the LED count and the **Matrix** tile's columns:
+
+  | Group | `leds[i]` is |
+  |-------|--------------|
+  | `line` | LED *i* (the default) |
+  | `mirror` | LED *i* and its mirror image from the other end |
+  | `ring12` | one twelfth of the strip, to match the badge's 12-LED ring |
+  | `rows` | row *i* of the matrix |
+  | `columns` | column *i* of the matrix |
+  | `zigzag` | cell *i* in reading order on a serpentine-wired matrix |
+
+**Colours.** The hexpansion's firmware shows a picture from 16 palette colours (index 0
+is off), so a frame with up to **15 colours** (black is free) is shown exactly. A frame
+with more, such as a rainbow, is shown with the 15 most-used groups of similar colours,
+each as its average. Flat colours and simple effects look right; smooth fades show bands.
+
 ## Identity
 
 | Field            | Value                                   |
@@ -130,7 +188,8 @@ To register the hexpansion with EMF, copy `app.py` and `eeprom.json` to
 | `eeprom.json` | Hexpansion EEPROM manifest (registry format). |
 | `prepare_eeprom.py` | Write the EEPROM header + a fresh filesystem (M24256E). |
 | `mount_hexpansion.py` | Mount the existing EEPROM filesystem to copy/update the app. |
-| `metadata.json`, `tildagon.toml` | Metadata for the `/apps` install. |
+| `metadata.json`, `tildagon.toml` | Metadata for the `/apps` install (`tildagon.toml` also lists the capabilities for the app store). |
+| `tests/test_neopixels.py` | PC tests of the NeoPixel capability (`python3 tests/test_neopixels.py`), with stand-ins for the badge firmware. |
 
 ## Credits & references
 

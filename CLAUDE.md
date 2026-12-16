@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A MicroPython app for the [Tildagon badge](https://tildagon.badge.emfcamp.org/) (EMF Camp 2026) that controls the **Space Unicorn hexpansion** — an ATtiny85 I²C slave at address `0x40` that drives WS2812 NeoPixels. Requires **Tildagon OS v2.0.0+**.
 
-The app runs on the badge's RP2040, not on a desktop. There is no local build step beyond compiling to bytecode; there are no tests. The firmware lives in a separate repo: [Corteil/tildagon-space-unicorn-hexpansion](https://github.com/Corteil/tildagon-space-unicorn-hexpansion).
+The app runs on the badge, not on a desktop. There is no local build step beyond compiling to bytecode. `tests/test_neopixels.py` tests the NeoPixel capability on a PC (`python3 tests/test_neopixels.py`) with stand-ins for the badge firmware and a fake ATtiny register file; nothing else is tested, and none of it proves behaviour on the badge. The firmware lives in a separate repo: [Corteil/tildagon-space-unicorn-hexpansion](https://github.com/Corteil/tildagon-space-unicorn-hexpansion).
 
 ## Building
 
@@ -107,6 +107,33 @@ Tile `left()` / `right()` methods return `True` to consume a directional press a
 | 9 | `SettingsTile` | Context-sensitive PARAM1/PARAM2/N_COLS per pattern |
 | 10 | `FallbackTile` | FALLBACK pattern, IDLE_TO timeout, EEPROM save |
 | 11 | `ResetTile` | Writes CTRL_RST then re-reads state |
+
+### NeoPixel capability
+
+`SpaceUnicornApp` provides the badge's `neopixels` and `merged_neopixels` capabilities
+(`CAP = ["@neopixels/", "@merged_neopixels/"]`; the contract is in the badge docs,
+`docs/capabilities/registry/neopixels.md` and `merged_neopixels.md`). Other apps find it with
+`get_running_apps_by_capability(...)`, take `led_owner`, draw through `leds` and hand it back.
+
+- `UnicornPixels` (`inner_leds`) is NeoPixel-shaped and keeps R,G,B on the badge. `write()` picks
+  up to 15 colours for the frame (`frame_palette`: exact if 15 or fewer, else the 15 most-used
+  2-bit-per-channel groups, averaged) and sends palette slots 1-15 plus the index buffer in one
+  write from 0x23 to 0xFF. At most 352 LEDs (`IDX_MAX_LEDS`). `brightness` scales the frame.
+- The first frame switches the ATtiny to Direct mode with no idle timeout (`_px_take`). When the
+  lease goes back to `None`, or its holder stops (checked every `OWNER_CHECK_MS`),
+  `_check_leds` restores the palette, idle timeout and output (`_px_restore`). It runs in
+  `background_update` (every 50 ms, foreground or not) and in `update`.
+- While another app holds the lease, `update` ignores everything but F, and `draw` shows "LEDs in use".
+- `LED_GROUPS` are rebuilt from `n_leds` / `n_cols` (`_rebuild_leds`, through `_leds_changed`
+  whenever either changes): line, mirror, ring12, rows, columns, zigzag.
+- The capability lives on a "host": the EEPROM (resident) copy when one is running. A `/apps` copy
+  opened alongside it sets its own `CAP = []` and its `led_owner` / `leds` properties read the
+  resident copy's, so there is one lease for one strip.
+- The badge reads `CAP` for any app with no `tildagon.json`. `tildagon.toml` repeats the
+  capabilities for the app store; keep `[[metadata.providedCapabilities]]` at the end of the file,
+  or the keys after it would land in that table.
+- The PCB is not being changed (Brian, 2026-12-16): the badge can only reach the strip over I²C,
+  through the ATtiny.
 
 ### Input
 
