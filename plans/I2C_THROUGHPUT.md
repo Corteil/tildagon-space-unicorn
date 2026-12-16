@@ -150,8 +150,8 @@ figure above would be about 3× better. That needs an upstream change to `emfcam
    - **F1**, with RGB565 as the default: about 160 LEDs at full-ish colour. RGB888 when the strip is 105
      LEDs or fewer.
    - **F3** for long strips.
-   - The version/capability registers (`REG_VERSION` 0x0F, `REG_CAPS` 0x0E), so the app can tell which
-     modes the hexpansion supports.
+   - The capability register (`REG_CAPS` 0x0D), so the app can tell which modes the hexpansion
+     supports. The version is already there from firmware 2.1: `FW_MAJOR` 0x0E, `FW_MINOR` 0x0F.
 4. **App:** `UnicornPixels` picks the mode by strip length and what the firmware reports:
 
    | Strip | Mode |
@@ -187,7 +187,7 @@ M1–M4 need the badge with the hexpansion. M5 needs only the toolchain.
 |------|------|------|-----------|
 | 1 | app | Measurement script for M1–M4 (`tests/badge_i2c_bench.py`, run with mpremote) | numbers recorded in this plan |
 | 2 | app | F4: dirty-range index writes; palette only when changed | a still frame costs no bus time; one changed LED costs about 1 byte |
-| 3 | hexpansion | v3 groundwork: `REG_VERSION`/`REG_CAPS`, `CTRL_SHOW`, union the pattern state with a buffer | old app still works; `test_registers.py` passes |
+| 3 | hexpansion | v3 groundwork: `REG_CAPS` (0x0D; version done in 2.1), `CTRL_SHOW`, union the pattern state with a buffer | old app still works; `test_registers.py` passes |
 | 4 | hexpansion | F1: data port + 16-bit pointer, formats 888/565/444, gamma tables | a 160-LED RGB565 gradient shows with no banding |
 | 5 | app | `UnicornPixels` FB modes, chunked writes ≤ 200 B, mode picked by length and CAPS | rainbow on 160 LEDs at the measured fps |
 | 6 | hexpansion | F3: segment renderer | 1000-LED gradient at strip-limited fps |

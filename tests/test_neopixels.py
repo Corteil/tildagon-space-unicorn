@@ -449,5 +449,73 @@ class CapabilityTests(unittest.TestCase):
         self.assertIs(alone._host, alone)
 
 
+class FirmwareVersionTests(unittest.TestCase):
+    """The version marker at 0x0E/0x0F (firmware 2.1+)."""
+
+    def setUp(self):
+        SCHED.apps.clear()
+        fresh_device()
+
+    def app_with(self, major, minor):
+        UNICORN.regs[0x0E] = major
+        UNICORN.regs[0x0F] = minor
+        return make_app()
+
+    def test_marked_2x_is_ok(self):
+        a = self.app_with(2, 1)
+        self.assertEqual(a.fw_version, (2, 1))
+        self.assertEqual(a.fw_status(), "ok")
+        self.assertEqual(a.tiles[ua.TILE_FIRMWARE].value(), "2.1")
+
+    def test_no_marker_is_old(self):
+        a = self.app_with(0, 0)
+        self.assertEqual(a.fw_status(), "old")
+        self.assertEqual(a.tiles[ua.TILE_FIRMWARE].value(), "2.0 or older")
+
+    def test_other_major_is_bad(self):
+        a = self.app_with(3, 0)
+        self.assertEqual(a.fw_status(), "bad")
+        self.assertFalse(a._fw_warned)
+
+    def test_capability_works_on_old_firmware(self):
+        a = self.app_with(0, 0)
+        c = Consumer()
+        self.assertTrue(c.take(a))
+        a.leds.fill((255, 0, 0))
+        a.leds.write()
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_IDX_EN)
+
+
+class EightLedTests(unittest.TestCase):
+    """Brian's test strip: 8 NeoPixels in a line."""
+
+    def setUp(self):
+        SCHED.apps.clear()
+        fresh_device(n_leds=8, n_cols=8)
+        self.a = make_app()
+
+    def test_strip_size(self):
+        self.assertEqual(self.a.inner_leds.n, 8)
+
+    def test_every_group_covers_the_strip(self):
+        for name in self.a.LED_GROUPS:
+            self.a.setup_led_group(name)
+            seen = set()
+            for group in self.a.LED_GROUPS[name]:
+                for i in group:
+                    self.assertTrue(0 <= i < 8, (name, i))
+                    seen.add(i)
+            self.assertEqual(seen, set(range(8)), name)
+
+    def test_ring12_on_eight_leds(self):
+        self.a.setup_led_group("ring12")
+        c = Consumer()
+        c.take(self.a)
+        for i in range(len(self.a.leds)):
+            self.a.leds[i] = (i * 20, 0, 0)
+        self.a.leds.write()
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_IDX_EN)
+
+
 if __name__ == "__main__":
     unittest.main()

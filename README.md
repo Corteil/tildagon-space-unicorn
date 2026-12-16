@@ -22,6 +22,7 @@ A carousel of tiles, navigated with **Left / Right**:
 | **LEDs**    | Active LED count (1–64).                                                      |
 | **Param 1** | Pattern-specific (see below); greyed out for patterns that ignore it.         |
 | **Reset**   | Restore the firmware defaults.                                                |
+| **Firmware**| Firmware version read from the Space Unicorn (2.1+); "2.0 or older" if it has no version marker. A firmware the app doesn't support gets a notice at start (OK to go on). |
 
 **Param 1** is only meaningful for two patterns:
 

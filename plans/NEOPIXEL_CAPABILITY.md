@@ -188,8 +188,12 @@ stays. Firmware v3 options, from the earlier research:
 The PCB is not being changed (decided 2026-12-16), so the badge can only reach the strip over I²C
 through the ATtiny. Driving the strip straight from an HS pin is not an option.
 
-Add `REG_VERSION` (0x0F) and `REG_CAPS` (0x0E), read-only through `i2c_w_mask`, so `UnicornPixels` can
-pick the best path it finds (v2 palette → A → B) without the consumer knowing.
+**Done in firmware 2.1** (hexpansion PR #2, on the test board 2026-12-16): `FW_MAJOR` (0x0E) and
+`FW_MINOR` (0x0F), read-only (the firmware sets them again after every I²C write; `i2c_w_mask` is in
+the `i2c` submodule, so it wasn't used). Firmware 2.0 and older reads `00 00` there. The app reads
+them (`read_fw_version()`, `fw_status()`, Firmware tile). Still to add: `REG_CAPS` at **0x0D** (not
+0x0E, which is now FW_MAJOR), so `UnicornPixels` can pick the best path it finds (v2 palette → A → B)
+without the consumer knowing. Until then the version alone says which paths exist.
 
 ### 3.3 Work order
 

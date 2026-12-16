@@ -76,6 +76,10 @@ REG_SEC_B       = 0x15
 PAL_BASE        = 0x20   # 16-colour user palette: 16 × 3 bytes (G, R, B each)
 IDX_BASE        = 0x50   # 4-bit packed index buffer: 176 bytes = 352 LEDs
 
+REG_FW_MAJOR    = 0x0E   # firmware version, read-only (firmware 2.1+;
+REG_FW_MINOR    = 0x0F   # 2.0 and older have no marker and read 0x00 here)
+FW_MAJOR_OK     = 2      # this app drives the firmware 2.x register map
+
 CTRL_RST        = 0x01
 CTRL_PAT_EN     = 0x04
 CTRL_IDX_EN     = 0x08
@@ -159,6 +163,7 @@ TILE_PAL_PRE  = 8
 TILE_MTX_ED   = 9
 TILE_FALLBACK = 10
 TILE_RESET    = 11
+TILE_FIRMWARE = 12
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1079,6 +1084,36 @@ class ResetTile(Tile):
 
 
 # ---------------------------------------------------------------------------
+# Firmware tile
+# ---------------------------------------------------------------------------
+
+class FirmwareTile(Tile):
+    title = "Firmware"
+    value_font_size = 26
+
+    def value(self):
+        if self.a.fw_status() == "old":
+            return "2.0 or older"
+        return "%d.%d" % self.a.fw_version
+
+    def value_colour(self):
+        st = self.a.fw_status()
+        if st == "ok":
+            return (0.0, 0.8, 0.55)
+        if st == "old":
+            return (1.0, 0.55, 0.0)
+        return (0.93, 0.14, 0.0)
+
+    def hint(self):
+        st = self.a.fw_status()
+        if st == "ok":
+            return "version check OK"
+        if st == "old":
+            return "no version marker"
+        return "needs firmware 2.x"
+
+
+# ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
 
@@ -1180,6 +1215,10 @@ class SpaceUnicornApp(app.App):
 
         self.output = OUT_PATTERN
 
+        # (major, minor) read from the firmware; (0, 0) = no version marker
+        self.fw_version = (0, 0)
+        self._fw_warned = False   # unsupported-firmware notice dismissed
+
         self.i2c          = None
         self.port         = None
         self.connected    = False
@@ -1229,6 +1268,7 @@ class SpaceUnicornApp(app.App):
             MatrixEditorTile(self),      # TILE_MTX_ED   = 9
             FallbackTile(self),          # TILE_FALLBACK = 10
             ResetTile(self),             # TILE_RESET    = 11
+            FirmwareTile(self),          # TILE_FIRMWARE = 12
         ]
         self.idx = 0
 
@@ -1324,8 +1364,27 @@ class SpaceUnicornApp(app.App):
         except Exception:
             self.connected = False
 
+    def read_fw_version(self):
+        """Read the firmware version marker (registers 0x0E/0x0F)."""
+        try:
+            d = self.i2c.readfrom_mem(ADDR, REG_FW_MAJOR, 2)
+            self.fw_version = (d[0], d[1])
+        except Exception:
+            self.connected = False
+            self.fw_version = (0, 0)
+
+    def fw_status(self):
+        """'ok' = firmware 2.x with a marker, 'old' = no marker (2.0 or
+        older), 'bad' = a version this app doesn't know."""
+        if self.fw_version == (0, 0):
+            return "old"
+        if self.fw_version[0] == FW_MAJOR_OK:
+            return "ok"
+        return "bad"
+
     def read_state(self):
         """Seed the UI from the live device registers."""
+        self.read_fw_version()
         self.ctrl         = self.read_reg(REG_CTRL)
         self.pattern      = self.read_reg(REG_PATTERN, 1)
         self.speed        = self.read_reg(REG_SPEED, 10)
@@ -1722,6 +1781,13 @@ class SpaceUnicornApp(app.App):
             btn.clear()
             return
 
+        # Unsupported firmware: show a notice until OK is pressed once
+        if not self._fw_warned and self.fw_status() == "bad":
+            if self._pressed("CONFIRM", "A"):
+                btn.clear()
+                self._fw_warned = True
+            return
+
         # CONFIRM: distinguish a short press (confirm) from a long hold
         # (long_confirm). Track the hold duration rather than consuming the
         # press immediately, and act on release. While OK is held, ignore the
@@ -1780,6 +1846,11 @@ class SpaceUnicornApp(app.App):
             owner = self.led_owner
             self._draw_status(ctx, "LEDs in use",
                               "by " + owner.__class__.__name__, (1.0, 0.55, 0.0))
+            return
+
+        if not self._fw_warned and self.fw_status() == "bad":
+            self._draw_status(ctx, "Firmware %d.%d" % self.fw_version,
+                              "not supported: OK to go on", (1.0, 0.55, 0.0))
             return
 
         tile = self.tiles[self.idx]
