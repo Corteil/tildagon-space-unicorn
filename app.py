@@ -19,6 +19,7 @@ import micropython   # @micropython.native on _pack_grouped(): build with -march
 from machine import I2C
 from events.input import Buttons, BUTTON_TYPES
 from tildagonos import tildagonos
+import settings
 from system.eventbus import eventbus
 from system.hexpansion.events import HexpansionMountedEvent, HexpansionUnmountedEvent
 from system.patterndisplay.events import PatternDisable, PatternEnable
@@ -124,7 +125,16 @@ OUT_PATTERN = 0
 OUT_SOLID   = 1
 OUT_OFF     = 2
 OUT_DIRECT  = 3   # index buffer mode (CTRL_IDX_EN)
-OUTPUT_NAMES = ("Pattern", "Solid", "Off", "Direct")
+OUT_RING    = 4   # the badge's LED ring copied onto the strip (Direct mode)
+OUTPUT_NAMES = ("Pattern", "Solid", "Off", "Direct", "Ring")
+
+# Ring mirror: copies badge LEDs 1-12 onto the strip, stretched or sampled to
+# its length. The ring is usually dimmed by the "pattern_brightness" setting
+# (0.1 by default), so the mirror has a gain; Auto undoes that dimming.
+MIRROR_MS     = 50                     # at most 20 frames a second
+MIRROR_GAINS  = (0, 1, 2, 5, 10)       # 0 = Auto (1 / pattern_brightness)
+SET_RING      = "space_unicorn_ring"   # badge settings: Ring output on
+SET_GAIN      = "space_unicorn_gain"   # badge settings: index into MIRROR_GAINS
 
 USER_PRIM = (255, 255, 255)   # default white foreground
 USER_SEC  = (0,   0,   0)     # default black background
@@ -1040,7 +1050,13 @@ class SettingsTile(Tile):
         d = self._defs()
         return d[self.sub % len(d)] if d else None
 
+    def _ring(self):
+        return self.a.output == OUT_RING
+
     def value(self):
+        if self._ring():
+            g = MIRROR_GAINS[self.a.mirror_gain]
+            return "Gain: x{}".format(g) if g else "Gain: Auto"
         s = self._current()
         if not s:
             return "n/a"
@@ -1052,7 +1068,7 @@ class SettingsTile(Tile):
         return "{}: {}".format(label, v)
 
     def value_colour(self):
-        return (1, 1, 1) if self._current() else (0.4, 0.42, 0.48)
+        return (1, 1, 1) if (self._ring() or self._current()) else (0.4, 0.42, 0.48)
 
     def up(self):
         self._adjust(1)
@@ -1061,6 +1077,12 @@ class SettingsTile(Tile):
         self._adjust(-1)
 
     def _adjust(self, sign):
+        if self._ring():
+            a = self.a
+            a.mirror_gain = clamp(a.mirror_gain + sign, 0, len(MIRROR_GAINS) - 1)
+            _setting_save(SET_GAIN, a.mirror_gain)
+            a._mirror_last = None
+            return
         s = self._current()
         if not s:
             return
@@ -1080,6 +1102,8 @@ class SettingsTile(Tile):
             self.sub = (self.sub + 1) % len(d)
 
     def hint(self):
+        if self._ring():
+            return "▲▼ ring mirror gain"
         d = self._defs()
         if not d:
             return "no settings for pattern"
@@ -1186,6 +1210,26 @@ class FirmwareTile(Tile):
         if st == "old":
             return "no version marker"
         return "needs firmware 2.x"
+
+
+# ---------------------------------------------------------------------------
+# Badge settings (Ring output and mirror gain survive a restart)
+# ---------------------------------------------------------------------------
+
+def _setting(key, default):
+    try:
+        v = settings.get(key, default)
+        return default if v is None else v
+    except Exception:
+        return default
+
+
+def _setting_save(key, value):
+    try:
+        settings.set(key, value)
+        settings.save()
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -1326,6 +1370,11 @@ class SpaceUnicornApp(app.App):
         self._group_name  = "line"
         self._leds        = self._inner_leds
         self._px_active   = False   # the hexpansion is showing pixels
+        # Ring mirror
+        self.mirror_gain  = clamp(_setting(SET_GAIN, 0), 0, len(MIRROR_GAINS) - 1)
+        self._mirror_ring = bytearray(36)
+        self._mirror_last = None      # last ring frame sent (None = send next)
+        self._mirror_wait = 0
         self._px_had_owner = False  # an app held the lease while it was
         self._owner_check = 0
         self._rebuild_leds()
@@ -1512,11 +1561,25 @@ class SpaceUnicornApp(app.App):
                 self.output = OUT_PATTERN
         else:
             self.output = OUT_PATTERN
+        if _setting(SET_RING, False):
+            self.output = OUT_RING     # badge-side mode: the ATtiny can't know it
 
         self._leds_changed()
 
     def apply_output(self):
-        if self.output == OUT_PATTERN:
+        ring = self.output == OUT_RING
+        if ring != bool(_setting(SET_RING, False)):
+            _setting_save(SET_RING, ring)
+        if not ring and self._px_active and self._led_owner in (None, self):
+            # Leaving Ring: the mirror changed the palette and the idle timeout
+            self._px_active = False
+            self._px_had_owner = False
+            self.write_full_palette()
+            self.write_reg(REG_IDLE_TO, self.idle_timeout)
+        if ring:
+            self._mirror_last = None   # send the next ring frame straight away
+            self._mirror_wait = 0
+        elif self.output == OUT_PATTERN:
             self.write_reg(REG_PATTERN, self.pattern)
             self.write_reg(REG_CTRL, CTRL_PAT_EN)
             self.ctrl = CTRL_PAT_EN
@@ -1529,7 +1592,7 @@ class SpaceUnicornApp(app.App):
             self.write_reg(REG_PATTERN, 0)
             self.write_reg(REG_CTRL, CTRL_PAT_EN)
             self.ctrl = CTRL_PAT_EN
-        else:   # OUT_DIRECT
+        elif self.output == OUT_DIRECT:
             self.write_reg(REG_CTRL, CTRL_IDX_EN)
             self.ctrl = CTRL_IDX_EN
             self.write_index_buffer()
@@ -1690,7 +1753,7 @@ class SpaceUnicornApp(app.App):
                     self._led_owner = None   # lease of a stopped app
             return
         self._owner_check = 0
-        if self._px_active and (self._px_had_owner or ui):
+        if self._px_active and (self._px_had_owner or (ui and self.output != OUT_RING)):
             self._px_restore()
 
     # -----------------------------------------------------------------------
@@ -1778,8 +1841,63 @@ class SpaceUnicornApp(app.App):
     async def _pause(self, _: RequestForegroundPopEvent):
         self.ring_release()
 
+    def _mirror_gain256(self):
+        """The mirror's gain as a whole number, x256."""
+        g = MIRROR_GAINS[self.mirror_gain]
+        if g:
+            return g * 256
+        pb = _setting("pattern_brightness", 0.1)
+        try:
+            pb = float(pb)
+        except (TypeError, ValueError):
+            pb = 0.1
+        return int(256 / pb) if pb > 0.01 else 256 * 100
+
+    def _mirror(self, delta):
+        """Ring output: copy badge LEDs 1-12 onto the strip. Runs in
+        background_update, so it carries on with the app closed or minimised;
+        pauses while another app holds the strip."""
+        if (self.output != OUT_RING or self._host is not self or not self.connected
+                or self._led_owner not in (None, self)):
+            return
+        self._mirror_wait -= delta
+        if self._mirror_wait > 0:
+            return
+        g256 = self._mirror_gain256()
+        ring = self._mirror_ring
+        leds = tildagonos.leds
+        try:
+            for k in range(12):
+                c = leds[k + 1]
+                j = 3 * k
+                for m in range(3):
+                    v = (c[m] * g256) >> 8
+                    ring[j + m] = 255 if v > 255 else v
+        except Exception:
+            self._mirror_wait = 1000
+            return
+        if self._px_active and self._mirror_last == ring:
+            self._mirror_wait = MIRROR_MS      # nothing new on the ring
+            return
+        px = self._inner_leds
+        buf = px.buf
+        n = px.n
+        for i in range(n):
+            k = 3 * ((i * 12) // n)    # ring LED this strip LED shows
+            j = 3 * i
+            buf[j] = ring[k]
+            buf[j + 1] = ring[k + 1]
+            buf[j + 2] = ring[k + 2]
+        t0 = time.ticks_ms()
+        px.write()
+        cost = time.ticks_diff(time.ticks_ms(), t0)
+        self._mirror_last = bytes(ring)
+        # Leave the badge at least two thirds of its time on long strips
+        self._mirror_wait = MIRROR_MS if cost * 3 < MIRROR_MS else cost * 3
+
     def background_update(self, delta):
         self._check_leds(delta, False)
+        self._mirror(delta)
         if self._want_fg:
             self._want_fg = False
             eventbus.emit(RequestForegroundPushEvent(self))

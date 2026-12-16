@@ -14,9 +14,9 @@ A carousel of 13 tiles, navigated with **Left / Right**:
 
 | # | Tile | What it does |
 |---|------|--------------|
-| 1 | **Output** | Pattern / Solid (primary colour) / Off / Direct (the Matrix Editor's picture). |
+| 1 | **Output** | Pattern / Solid (primary colour) / Off / Direct (the Matrix Editor's picture) / **Ring** (the badge's LED ring copied onto the strip, see below). |
 | 2 | **Pattern** | One of the 11 firmware patterns: Off, Solid, Chase, Blink, Alternate, Wipe, Twinkle, Rainbow, Rainbow Mtx, Retro Blink, Larson. |
-| 3 | **Settings** | The current pattern's own settings (see below); "n/a" for patterns without any. |
+| 3 | **Settings** | The current pattern's own settings (see below); "n/a" for patterns without any. With Output on **Ring**: the mirror's gain. |
 | 4 | **Speed** | Animation speed, **higher = faster** (the firmware register is inverted). |
 | 5 | **LEDs** | Number of LEDs on the strip, 1–1000. |
 | 6 | **Matrix** | Matrix width in columns (1–64); shows the grid as columns × rows. |
@@ -41,6 +41,14 @@ A carousel of 13 tiles, navigated with **Left / Right**:
 
 Each pattern keeps its own settings, so switching patterns doesn't carry one pattern's value
 into another.
+
+**Ring mirror** (Output = **Ring**): the strip shows whatever the badge's 12-LED ring shows, the
+pattern from the badge's LED settings or any app that draws on the ring, stretched along the strip
+(or sampled from it, on strips shorter than 12). It keeps running with the app closed or minimised,
+and pauses while another app draws on the strip. The ring is normally dimmed by the badge's
+"Pattern brightness" setting, so the mirror has a **Gain** (on the Settings tile): **Auto** undoes
+that dimming; x1, x2, x5 and x10 are fixed. Ring mode and the gain are remembered across restarts.
+It uses the 16-colour path, so smooth rainbows band a little.
 
 **Matrix Editor:**
 

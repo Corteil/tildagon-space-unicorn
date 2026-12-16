@@ -55,6 +55,8 @@ class FakeUnicorn:
 
 
 UNICORN = FakeUnicorn()
+RING = [(0, 0, 0)] * 19      # tildagonos.leds: 0, ring 1-12, back 13-18
+SETTINGS = {}                # the badge's settings store
 
 
 class FakeI2C:
@@ -138,7 +140,9 @@ def install_stubs():
     mod("events")
     mod("events.input", Buttons=FakeButtons,
         BUTTON_TYPES={k: k for k in ("UP", "DOWN", "LEFT", "RIGHT", "CONFIRM", "CANCEL")})
-    mod("tildagonos", tildagonos=types.SimpleNamespace(leds=[None] * 19))
+    mod("tildagonos", tildagonos=types.SimpleNamespace(leds=RING))
+    mod("settings", get=lambda k, d=None: SETTINGS.get(k, d),
+        set=lambda k, v: SETTINGS.__setitem__(k, v), save=lambda: None)
     mod("system")
     mod("system.eventbus", eventbus=types.SimpleNamespace(
         on_async=lambda *a: None, emit=lambda *a: None))
@@ -158,6 +162,9 @@ def install_stubs():
         RequestStopAppEvent=_event_class("RequestStopAppEvent"))
     if not hasattr(time, "sleep_ms"):
         time.sleep_ms = lambda ms: None
+    if not hasattr(time, "ticks_ms"):
+        time.ticks_ms = lambda: int(time.monotonic() * 1000)
+        time.ticks_diff = lambda a, b: a - b
 
 
 install_stubs()
@@ -581,6 +588,113 @@ class PackMatchesReferenceTests(unittest.TestCase):
         px.resize(1)
         px[0] = (1, 2, 3)
         self.check(px, "one pixel")
+
+
+class RingMirrorTests(unittest.TestCase):
+    """Output "Ring": the badge's LED ring copied onto the strip."""
+
+    def setUp(self):
+        SCHED.apps.clear()
+        SETTINGS.clear()
+        fresh_device(n_leds=8, n_cols=8)
+        RING[:] = [(0, 0, 0)] * 19
+        self.a = make_app()
+
+    def set_ring(self, cols):
+        for k, c in enumerate(cols):
+            RING[k + 1] = c
+
+    def start(self):
+        self.a.output = ua.OUT_RING
+        self.a.apply_output()
+        tick(self.a, 60)
+
+    def test_ring_on_eight_leds(self):
+        SETTINGS["pattern_brightness"] = 0.1        # Auto gain = x10
+        self.set_ring([(k * 2, 0, 25 - k * 2) for k in range(12)])
+        self.start()
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_IDX_EN)
+        self.assertEqual(UNICORN.regs[0x07], 0)     # no idle timeout
+        want = [(min(255, ((k * 2) * 2560) >> 8), 0, min(255, ((25 - k * 2) * 2560) >> 8))
+                for k in [(i * 12) // 8 for i in range(8)]]
+        self.assertEqual(UNICORN.shown(), want)
+
+    def test_ring_stretched_over_a_longer_strip(self):
+        fresh_device(n_leds=24, n_cols=8)
+        SCHED.apps.clear()
+        self.a = make_app()
+        self.a.mirror_gain = 1                      # x1
+        self.set_ring([(10 * k + 5, 0, 0) for k in range(12)])
+        self.start()
+        shown = UNICORN.shown()
+        for i in range(24):
+            self.assertEqual(shown[i], (10 * (i // 2) + 5, 0, 0))
+
+    def test_unchanged_ring_is_not_resent(self):
+        self.set_ring([(200, 0, 0)] * 12)
+        self.start()
+        before = UNICORN.writes
+        for _ in range(5):
+            tick(self.a, 60)
+        self.assertEqual(UNICORN.writes, before)
+        RING[3] = (0, 200, 0)
+        tick(self.a, 60)
+        self.assertGreater(UNICORN.writes, before)
+
+    def test_gain_setting_and_clipping(self):
+        self.set_ring([(100, 30, 0)] * 12)
+        self.a.mirror_gain = ua.MIRROR_GAINS.index(5)
+        self.start()
+        self.assertEqual(UNICORN.shown()[0], (255, 150, 0))
+        tile = self.a.tiles[ua.TILE_SETTINGS]
+        self.assertEqual(tile.value(), "Gain: x5")
+        tile.down()
+        self.assertEqual(SETTINGS[ua.SET_GAIN], ua.MIRROR_GAINS.index(2))
+
+    def test_leaving_ring_puts_back_palette_and_timeout(self):
+        fresh_device(n_leds=8, n_cols=8)
+        SCHED.apps.clear()
+        self.a = make_app()                         # idle timeout 30 on the device
+        pal = bytes(UNICORN.regs[0x20:0x50])
+        self.set_ring([(9, 99, 199)] * 12)
+        self.start()
+        self.assertNotEqual(bytes(UNICORN.regs[0x20:0x50]), pal)
+        self.a.output = ua.OUT_PATTERN
+        self.a.apply_output()
+        self.assertEqual(bytes(UNICORN.regs[0x20:0x50]), pal)
+        self.assertEqual(UNICORN.regs[0x07], 30)
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_PAT_EN)
+        self.assertFalse(SETTINGS[ua.SET_RING])
+
+    def test_ring_mode_survives_a_restart(self):
+        self.start()
+        self.assertTrue(SETTINGS[ua.SET_RING])
+        SCHED.apps.clear()
+        b = make_app()
+        self.assertEqual(b.output, ua.OUT_RING)
+
+    def test_open_screen_does_not_undo_the_mirror(self):
+        self.set_ring([(50, 0, 0)] * 12)
+        self.start()
+        self.a.update(60)                           # app's own screen open
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_IDX_EN)
+
+    def test_another_app_pauses_the_mirror(self):
+        self.set_ring([(50, 0, 0)] * 12)
+        self.start()
+        c = Consumer()
+        c.take(self.a)
+        self.a.leds.fill((0, 0, 255))
+        self.a.leds.write()
+        RING[1] = (0, 50, 0)                        # ring changes meanwhile
+        tick(self.a, 60)
+        self.assertEqual(UNICORN.shown()[0], (0, 0, 255))   # consumer's frame stays
+        c.release(self.a)
+        tick(self.a, 60)                            # restore -> Ring again
+        tick(self.a, 60)
+        self.assertEqual(self.a.output, ua.OUT_RING)
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_IDX_EN)
+        self.assertEqual(UNICORN.shown()[0][1], 255)        # green from the ring, x10
 
 
 if __name__ == "__main__":
