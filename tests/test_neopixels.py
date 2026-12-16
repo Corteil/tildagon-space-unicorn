@@ -27,17 +27,64 @@ APP_PY = os.path.join(HERE, "..", "app.py")
 class FakeUnicorn:
     """The ATtiny85's register file at 0x40."""
 
+    FB_SIZE = 352               # firmware 3.0: 0x20-0xFF plus 128 bytes past it
+
     def __init__(self):
-        self.regs = bytearray(256)
+        self.regs = bytearray(256 + 128)
         self.writes = 0
+        self.shows = 0              # frames sent by CTRL_SHOW (3.0)
+        self.write_sizes = []
+        self.strip = []             # what the strip shows in FB mode
 
     def write(self, reg, data):
         self.writes += 1
-        for i, b in enumerate(bytes(data)):
-            self.regs[(reg + i) & 0xFF] = b
+        data = bytes(data)
+        self.write_sizes.append(len(data))
+        for b in data:
+            if reg == 0x19 and self.regs[0x0E] >= 3:     # FB_DATA port
+                p = self.regs[0x17] | (self.regs[0x18] << 8)
+                if p < self.FB_SIZE:
+                    self.regs[0x20 + p] = b
+                p += 1
+                self.regs[0x17], self.regs[0x18] = p & 0xFF, p >> 8
+            else:
+                self.regs[reg] = b
+                reg = (reg + 1) & 0xFF
+        if self.regs[0x00] & 0x40:                       # CTRL_SHOW
+            self.regs[0x00] &= ~0x40
+            if self.regs[0x00] & 0x20:
+                self.shows += 1
+                self.strip = self.fb_frame()
+
+    def fb_frame(self):
+        """Decode the frame buffer as firmware 3.0's fb.h does."""
+        fmt = self.regs[0x16]
+        n = self.regs[0x04] | (self.regs[0x05] << 8) or 64
+        cap = (self.FB_SIZE // 3, self.FB_SIZE // 2, 234)[fmt]
+        fb = self.regs[0x20:0x20 + self.FB_SIZE]
+        out = []
+        for i in range(min(n, cap)):
+            if fmt == 0:
+                r, g, b = fb[3 * i:3 * i + 3]
+            elif fmt == 1:
+                hi, lo = fb[2 * i], fb[2 * i + 1]
+                r5, g6, b5 = hi >> 3, ((hi & 7) << 3) | (lo >> 5), lo & 31
+                r, g, b = (r5 << 3) | (r5 >> 2), (g6 << 2) | (g6 >> 4), (b5 << 3) | (b5 >> 2)
+            else:
+                k = (i // 2) * 3
+                if i & 1:
+                    r, g, b = fb[k + 1] & 15, fb[k + 2] >> 4, fb[k + 2] & 15
+                else:
+                    r, g, b = fb[k] >> 4, fb[k] & 15, fb[k + 1] >> 4
+                r, g, b = r * 17, g * 17, b * 17
+            out.append((r, g, b))
+        return out
 
     def shown(self):
-        """What the strip shows in Direct mode: a list of (r, g, b)."""
+        """What the strip shows: a list of (r, g, b). FB mode: the last frame
+        sent with CTRL_SHOW; Direct mode: the index buffer."""
+        if self.regs[0x00] & 0x20:
+            return self.strip
         n = self.regs[0x04] | (self.regs[0x05] << 8)
         n = n or 64
         n = min(n, 352)
@@ -184,7 +231,10 @@ def expand(cap):
 
 def fresh_device(n_leds=64, n_cols=8):
     """Reset the fake hexpansion to a running rainbow pattern."""
-    UNICORN.regs[:] = bytearray(256)
+    UNICORN.regs[:] = bytearray(256 + 128)
+    UNICORN.shows = 0
+    UNICORN.strip = []
+    del UNICORN.write_sizes[:]
     UNICORN.regs[0x00] = ua.CTRL_PAT_EN
     UNICORN.regs[0x01] = 7                 # Rainbow
     UNICORN.regs[0x02] = 10
@@ -480,8 +530,12 @@ class FirmwareVersionTests(unittest.TestCase):
         self.assertEqual(a.fw_status(), "old")
         self.assertEqual(a.tiles[ua.TILE_FIRMWARE].value(), "2.0 or older")
 
-    def test_other_major_is_bad(self):
+    def test_3x_is_ok(self):
         a = self.app_with(3, 0)
+        self.assertEqual(a.fw_status(), "ok")
+
+    def test_other_major_is_bad(self):
+        a = self.app_with(4, 0)
         self.assertEqual(a.fw_status(), "bad")
         self.assertFalse(a._fw_warned)
 
@@ -853,6 +907,139 @@ class LedTypeTests(unittest.TestCase):
         before = UNICORN.writes
         t.down(); t.confirm(); t.up()
         self.assertEqual(UNICORN.writes, before)
+
+
+# -- Frame buffer (firmware 3.0) ---------------------------------------------------
+
+def fresh_v3(n_leds):
+    fresh_device(n_leds=n_leds)
+    UNICORN.regs[0x0E], UNICORN.regs[0x0F] = 3, 0
+    UNICORN.regs[0x0D] = 0x03                           # CAPS: LED_TYPE + FB
+    UNICORN.regs[0x1A], UNICORN.regs[0x1B] = 352 & 0xFF, 352 >> 8
+
+
+def rainbow(n):
+    """n colours that 16 can't hold: every pixel different."""
+    return [((i * 53) & 255, (i * 97 + 40) & 255, (255 - i * 31) & 255) for i in range(n)]
+
+
+class FrameBufferTests(unittest.TestCase):
+    """Firmware 3.0's full-colour frame buffer, through UnicornPixels."""
+
+    def setUp(self):
+        SCHED.apps.clear()
+        SETTINGS.clear()
+
+    def draw(self, n, cols=None):
+        fresh_v3(n)
+        a = make_app()
+        cols = cols or rainbow(n)
+        for i, c in enumerate(cols):
+            a.leds[i] = c
+        a.leds.write()
+        return a, cols
+
+    def test_reads_the_frame_buffer_size(self):
+        fresh_v3(8)
+        a = make_app()
+        self.assertEqual(a.fb_size, 352)
+        fresh_device(8)
+        UNICORN.regs[0x0E], UNICORN.regs[0x0F] = 2, 2
+        SCHED.apps.clear()
+        self.assertEqual(make_app().fb_size, 0)          # 2.2: no frame buffer
+
+    def test_short_strip_is_exact_rgb888(self):
+        a, cols = self.draw(8)
+        self.assertEqual(a.inner_leds.fb_format(), ua.FB_RGB888)
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_FB_EN)       # SHOW cleared
+        self.assertEqual(UNICORN.shows, 1)
+        self.assertEqual(UNICORN.shown(), cols)                  # every colour exact
+        self.assertEqual(UNICORN.regs[0x07], 0)                  # no idle timeout
+
+    def test_117_leds_exact_in_several_writes(self):
+        a, cols = self.draw(117)
+        self.assertEqual(a.inner_leds.fb_format(), ua.FB_RGB888)
+        self.assertEqual(UNICORN.shown(), cols)
+        self.assertEqual(UNICORN.shows, 1)                        # one frame, not one per write
+        self.assertTrue(all(sz <= 200 for sz in UNICORN.write_sizes))
+
+    def test_longer_strips_use_565_then_444(self):
+        for n, fmt, bits in ((118, ua.FB_RGB565, (5, 6, 5)), (176, ua.FB_RGB565, (5, 6, 5)),
+                             (177, ua.FB_RGB444, (4, 4, 4)), (234, ua.FB_RGB444, (4, 4, 4))):
+            with self.subTest(n=n):
+                SCHED.apps.clear()
+                UNICORN.write_sizes.clear()
+                a, cols = self.draw(n)
+                self.assertEqual(a.inner_leds.fb_format(), fmt)
+                shown = UNICORN.shown()
+                self.assertEqual(len(shown), n)
+                for got, want in zip(shown, cols):
+                    for g, w, b in zip(got, want, bits):
+                        self.assertEqual(g >> (8 - b), w >> (8 - b))   # top bits kept
+                self.assertTrue(all(sz <= 200 for sz in UNICORN.write_sizes))
+
+    def test_past_the_buffer_uses_16_colours(self):
+        a, cols = self.draw(235)
+        self.assertIsNone(a.inner_leds.fb_format())
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_IDX_EN)
+        self.assertEqual(len(UNICORN.shown()), 235)
+
+    def test_strip_grows_past_the_buffer_while_drawing(self):
+        a, cols = self.draw(100)
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_FB_EN)
+        a.n_leds = 300
+        UNICORN.regs[0x04], UNICORN.regs[0x05] = 300 & 0xFF, 300 >> 8
+        a._leds_changed()
+        a.leds.fill((0, 0, 200))
+        a.leds.write()
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_IDX_EN)   # back to the index buffer
+        self.assertEqual(UNICORN.shown()[0], (0, 0, 200))
+
+    def test_brightness(self):
+        fresh_v3(4)
+        a = make_app()
+        a.leds.fill((200, 100, 40))
+        a.leds.brightness = 0.5
+        a.leds.write()
+        self.assertEqual(UNICORN.shown()[0], (100, 50, 20))
+
+    def test_hand_back_restores_palette_and_pattern(self):
+        fresh_v3(8)
+        a = make_app()
+        pal = bytes(UNICORN.regs[0x20:0x50])
+        c = Consumer()
+        c.take(a)
+        for i, col in enumerate(rainbow(8)):
+            a.leds[i] = col
+        a.leds.write()
+        self.assertNotEqual(bytes(UNICORN.regs[0x20:0x50]), pal)  # pixels over the palette
+        c.release(a)
+        tick(a, 60)
+        tick(a, 60)
+        self.assertEqual(bytes(UNICORN.regs[0x20:0x50]), pal)
+        self.assertEqual(UNICORN.regs[0x00] & (ua.CTRL_FB_EN | ua.CTRL_PAT_EN), ua.CTRL_PAT_EN)
+
+    def test_ring_mirror_in_full_colour(self):
+        fresh_v3(12)
+        a = make_app()
+        a.mirror_gain = 1
+        RING[:] = [(0, 0, 0)] + [(k * 20 + 1, 255 - k * 20, k) for k in range(12)] + [(0, 0, 0)] * 6
+        a.output = ua.OUT_RING
+        a.apply_output()
+        tick(a, 60)
+        self.assertEqual(UNICORN.shown(), RING[1:13])            # all 12 colours exact
+        self.assertEqual(UNICORN.regs[0x00], ua.CTRL_FB_EN)
+
+    def test_save_while_mirroring_saves_the_real_palette(self):
+        fresh_v3(8)
+        a = make_app()
+        pal = bytes(UNICORN.regs[0x20:0x50])
+        RING[:] = [(0, 0, 0)] + [(9, 99, 199)] * 12 + [(0, 0, 0)] * 6
+        a.output = ua.OUT_RING
+        a.apply_output()
+        tick(a, 60)
+        a.save_to_eeprom()
+        self.assertEqual(bytes(UNICORN.regs[0x20:0x50]), pal)
 
 
 if __name__ == "__main__":

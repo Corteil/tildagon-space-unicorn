@@ -183,6 +183,13 @@ M1–M4 need the badge with the hexpansion. M5 needs only the toolchain.
 
 ## 6. Work order
 
+**Status 2026-12-16:** steps 3–5 done as firmware 3.0 (hexpansion `fw-v3-framebuffer`) and the
+app's frame buffer path: 352-byte buffer from 0x20 overlaying the palette, index buffer and
+pattern scratch (M5: 416 of 512 B RAM, 39 B of stack never touched on the chip), data port at
+0x19, `CTRL_SHOW`, CAPS at 0x0D. No gamma tables (channels are stretched linearly). Measured
+(M4): 117 LEDs RGB888 27.9 ms, 176 RGB565 36.2 ms, 234 RGB444 33.6 ms per `write()`. Steps 2
+(dirty ranges) and 6–7 (segments) not done.
+
 | Step | Repo | Work | Done when |
 |------|------|------|-----------|
 | 1 | app | Measurement script for M1–M4 (`tests/badge_i2c_bench.py`, run with mpremote) | numbers recorded in this plan |

@@ -50,7 +50,8 @@ and pauses while another app draws on the strip. The ring is normally dimmed by 
 "Pattern brightness" setting; the strip shows it at the same level by default (**x1**, bright
 enough on a strip). The **Gain** on the Settings tile can raise it: x2, x5, x10, or **Auto**, which
 undoes the ring's dimming. Ring mode and the gain are remembered across restarts.
-It uses the 16-colour path, so smooth rainbows band a little.
+With firmware 3.0 it is in full colour; on older firmware it uses the 16-colour path, so smooth
+rainbows band a little.
 
 **LED Type** (firmware 2.2+): for strips other than plain WS2812s. **OK** steps through
 **Order**, **Type**, **Test** and **Set colours**; **Up / Down** change the one shown. **Test** lights
@@ -163,10 +164,25 @@ for led_app in get_running_apps_by_capability(NEOPIXELS):
   | `columns` | column *i* of the matrix |
   | `zigzag` | cell *i* in reading order on a serpentine-wired matrix |
 
-**Colours.** The hexpansion's firmware shows a picture from 16 palette colours (index 0
-is off), so a frame with up to **15 colours** (black is free) is shown exactly. A frame
-with more, such as a rainbow, is shown with the 15 most-used groups of similar colours,
+**Colours.** With firmware **3.0** or later the hexpansion has a full-colour frame buffer,
+and the app uses it whenever the strip fits: every colour exact (24-bit) up to **117 LEDs**,
+16-bit colour up to 176 and 12-bit up to 234. Frames go in writes of about 200 bytes, so
+other badge hardware on the shared I²C bus isn't kept waiting.
+
+Longer strips, and older firmware, use the 16-colour path: a picture from 16 palette colours
+(index 0 is off), so a frame with up to **15 colours** (black is free) is shown exactly. A
+frame with more, such as a rainbow, is shown with the 15 most-used groups of similar colours,
 each as its average. Flat colours and simple effects look right; smooth fades show bands.
+
+Measured on the badge (whole `write()`, rainbow frames):
+
+| LEDs | Full colour | 16 colours |
+|-----:|-------------|-----------|
+| 8 | 3.1 ms (RGB888) | 4.7 ms |
+| 64 | 15.5 ms (RGB888) | 19.1 ms |
+| 117 | 27.9 ms (RGB888) | 32.2 ms |
+| 176 | 36.2 ms (RGB565) | 52.8 ms |
+| 234 | 33.6 ms (RGB444) | 72.3 ms |
 
 ## Identity
 
