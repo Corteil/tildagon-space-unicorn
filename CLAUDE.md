@@ -112,6 +112,8 @@ Tile `left()` / `right()` methods return `True` to consume a directional press a
 
 The research and plan (how NeoPixels and capabilities work on the badge, firmware options for
 more colours, work order) are in `plans/NEOPIXEL_CAPABILITY.md`.
+How many full-colour LEDs the badge's I²C link can drive (133 kHz shared bus, ATtiny RAM, frame buffer
+and gradient modes, measurements to make) is planned in `plans/I2C_THROUGHPUT.md`.
 
 `SpaceUnicornApp` provides the badge's `neopixels` and `merged_neopixels` capabilities
 (`CAP = ["@neopixels/", "@merged_neopixels/"]`; the contract is in the badge docs,
