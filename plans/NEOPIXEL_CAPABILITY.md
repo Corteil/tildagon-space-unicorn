@@ -203,7 +203,7 @@ without the consumer knowing. Until then the version alone says which paths exis
 | 2 | app | owner checks in tiles, restore on release, IDLE_TO handling, brightness limit, "in use" screen | handing over and back leaves the pattern as it was |
 | 3 | app | README section "Control through other apps" (as Map's README), `tildagon.toml` capability lines, registry copy updated | — |
 | 4 | app | optional "Badge ring" mirror output | — |
-| 5 | hexpansion | v3: VERSION/CAPS registers, then route A | 176 LEDs in 256 colours |
+| 5 | hexpansion | v3: VERSION/CAPS registers, then route A | **Done differently (2026-12-16):** firmware 3.0 is F1 from `I2C_THROUGHPUT.md`, a 352-byte full-colour frame buffer (117 LEDs RGB888, 176 RGB565, 234 RGB444); route A dropped |
 | 6 | hexpansion | route B on a branch, scope measurements | gaps measured, kept or dropped |
 
 **Tests:** a PC test of `UnicornPixels.write()` against a fake I²C that records the bytes (palette

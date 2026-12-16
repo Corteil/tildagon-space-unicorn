@@ -81,7 +81,19 @@ IDX_BASE        = 0x50   # 4-bit packed index buffer: 176 bytes = 352 LEDs
 
 REG_FW_MAJOR    = 0x0E   # firmware version, read-only (firmware 2.1+;
 REG_FW_MINOR    = 0x0F   # 2.0 and older have no marker and read 0x00 here)
-FW_MAJOR_OK     = 2      # this app drives the firmware 2.x register map
+FW_MAJORS_OK    = (2, 3) # firmware 3.x keeps the 2.x register map and adds to it
+
+# Frame buffer (firmware 3.0+): full-colour pixels written through a data
+# port. It overlays the palette and index buffer, so those are written back
+# when the pixels stop (_px_restore / leaving Ring).
+REG_CAPS        = 0x0D   # read-only: bit 0 LED_TYPE, bit 1 frame buffer
+CAPS_FB         = 0x02
+REG_FB_FMT      = 0x16   # FB_RGB888 / 565 / 444
+REG_FB_PTR_LO   = 0x17   # byte offset; FB_DATA (0x19) writes fb[ptr++]
+REG_FB_SIZE_LO  = 0x1A   # read-only: buffer bytes (352)
+FB_RGB888, FB_RGB565, FB_RGB444 = 0, 1, 2
+FB_FORMAT_NAMES = ("RGB888", "RGB565", "RGB444")
+FB_CHUNK        = 197    # pixel bytes per write: about 200 B, 14 ms of shared bus
 
 # LED colour types (REG_LED_TYPE): bits 0-2 = the order the strip reads its
 # colour bytes in, bit 3 = RGBW (a fourth, white byte). The firmware does the
@@ -115,6 +127,8 @@ CTRL_RST        = 0x01
 CTRL_PAT_EN     = 0x04
 CTRL_IDX_EN     = 0x08
 CTRL_SAVE       = 0x10   # write to trigger EEPROM save; firmware clears it
+CTRL_FB_EN      = 0x20   # show the frame buffer (3.0+)
+CTRL_SHOW       = 0x40   # FB mode: send the frame now; firmware clears it
 
 IDX_MAX_LEDS    = 352    # 176 index bytes x 2 LEDs per byte
 
@@ -313,6 +327,10 @@ class UnicornPixels:
         self._gorder = []
         self._bri_src = None
         self._bri = 256
+        # Frame buffer path (firmware 3.0+): 3 header bytes (format, pointer)
+        # then the pixels, so each write can start with its own header.
+        self._fb = None
+        self._was_fb = False        # the last frame went to the frame buffer
         self.resize(n)
 
     def resize(self, n):
@@ -407,11 +425,7 @@ class UnicornPixels:
             self._pack_grouped(n, buf, out, base, nbytes, mv, zeros, pal)
 
         # Palette bytes in wire order G, R, B, scaled by the brightness
-        bv = self.brightness
-        if bv is not self._bri_src:
-            self._bri_src = bv
-            self._bri = int(clamp(bv, 0.0, 1.0) * 256)
-        bri = self._bri
+        bri = self._bright()
         np_ = len(pal)
         for i in range(N_PX_COLOURS):
             p = pal[i] if i < np_ else 0
@@ -492,15 +506,133 @@ class UnicornPixels:
             else:
                 out[k] |= idx
 
+    def fb_format(self):
+        """The frame buffer format for this strip, or None for the 16-colour
+        path: full RGB888 if it fits, else RGB565, else RGB444."""
+        size = self.a._host.fb_size
+        n = self.n
+        if not size:
+            return None
+        if 3 * n <= size:
+            return FB_RGB888
+        if 2 * n <= size:
+            return FB_RGB565
+        if (3 * n + 1) // 2 <= size:
+            return FB_RGB444
+        return None
+
+    def _bright(self):
+        bv = self.brightness
+        if bv is not self._bri_src:
+            self._bri_src = bv
+            self._bri = int(clamp(bv, 0.0, 1.0) * 256)
+        return self._bri
+
+    def pack_fb(self, fmt):
+        """Fill self._fb: format, pointer 0, then the pixels in fmt, scaled
+        by the brightness. Returns the number of pixel bytes."""
+        n = self.n
+        if self._fb is None or len(self._fb) < 3 + 3 * n:
+            self._fb = bytearray(3 + 3 * n)
+        out = self._fb
+        out[0] = fmt
+        out[1] = 0
+        out[2] = 0
+        return self._pack_fb(fmt, n, self.buf, out, self._bright())
+
+    # Plain bytecode: native saved little (the bus is ~24 ms of a 28 ms
+    # 117-LED frame) and cost 1.4 KB of the EEPROM.
+    def _pack_fb(self, fmt, n, buf, out, bri):
+        if fmt == 0:                                    # RGB888
+            if bri >= 256:
+                out[3:3 + 3 * n] = buf[:3 * n]
+            else:
+                for j in range(3 * n):
+                    out[3 + j] = (buf[j] * bri) >> 8
+            return 3 * n
+        if fmt == 1:                                    # RGB565, high byte first
+            k = 3
+            for i in range(n):
+                j = 3 * i
+                r = (buf[j] * bri) >> 8
+                g = (buf[j + 1] * bri) >> 8
+                b = (buf[j + 2] * bri) >> 8
+                if r > 255:
+                    r = 255
+                if g > 255:
+                    g = 255
+                if b > 255:
+                    b = 255
+                out[k] = (r & 0xF8) | (g >> 5)
+                out[k + 1] = ((g << 3) & 0xE0) | (b >> 3)
+                k += 2
+            return 2 * n
+        k = 3                                           # RGB444: 2 LEDs in 3 bytes
+        for i in range(n):
+            j = 3 * i
+            r = (buf[j] * bri) >> 8
+            g = (buf[j + 1] * bri) >> 8
+            b = (buf[j + 2] * bri) >> 8
+            if r > 255:
+                r = 255
+            if g > 255:
+                g = 255
+            if b > 255:
+                b = 255
+            if i & 1:
+                out[k + 1] = (out[k + 1] & 0xF0) | (r >> 4)
+                out[k + 2] = (g & 0xF0) | (b >> 4)
+                k += 3
+            else:
+                out[k] = (r & 0xF0) | (g >> 4)
+                out[k + 1] = b & 0xF0
+        return (3 * n + 1) // 2
+
     def write(self):
         a = self.a
         if not a.connected or a.i2c is None:
             return                  # unplugged: drop the frame quietly
+        fmt = self.fb_format()
+        if fmt is not None:
+            self._write_fb(fmt)
+            return
         length = self.pack()
-        if not a._px_take():
+        if not a._px_take(CTRL_IDX_EN):
             return
         try:
             a.i2c.writeto_mem(ADDR, PAL_BASE + 3, memoryview(self._out)[:length])
+            if self._was_fb:        # the strip grew past the frame buffer
+                a.i2c.writeto_mem(ADDR, REG_CTRL, bytes((CTRL_IDX_EN,)))
+                self._was_fb = False
+        except Exception:
+            a.connected = False
+
+    def _write_fb(self, fmt):
+        """Full colour: the pixels in writes of up to FB_CHUNK bytes, each
+        starting with the pointer, then CTRL_SHOW sends the whole frame."""
+        a = self.a
+        length = self.pack_fb(fmt)
+        if not a._px_take(None):
+            return
+        out = self._fb
+        mv = memoryview(out)
+        i2c = a.i2c
+        try:
+            # First write from REG_FB_FMT: format, pointer 0, pixels (the
+            # register after the pointer is the data port)
+            first = min(length, FB_CHUNK)
+            i2c.writeto_mem(ADDR, REG_FB_FMT, mv[:3 + first])
+            s = first
+            while s < length:
+                # The pointer goes in the two bytes before this chunk, which
+                # were sent already
+                e = min(length, s + FB_CHUNK)
+                out[1 + s] = s & 0xFF
+                out[2 + s] = s >> 8
+                i2c.writeto_mem(ADDR, REG_FB_PTR_LO, mv[1 + s:3 + e])
+                s = e
+            i2c.writeto_mem(ADDR, REG_CTRL, bytes((CTRL_FB_EN | CTRL_SHOW,)))
+            self._was_fb = True
         except Exception:
             a.connected = False
 
@@ -1400,7 +1532,7 @@ class FirmwareTile(Tile):
             return "version check OK"
         if st == "old":
             return "no version marker"
-        return "needs firmware 2.x"
+        return "needs firmware 2.x or 3.x"
 
 
 # ---------------------------------------------------------------------------
@@ -1527,6 +1659,7 @@ class SpaceUnicornApp(app.App):
 
         # (major, minor) read from the firmware; (0, 0) = no version marker
         self.fw_version = (0, 0)
+        self.fb_size = 0          # frame buffer bytes (firmware 3.0+), 0 = none
         self._fw_warned = False   # unsupported-firmware notice dismissed
 
         self.i2c          = None
@@ -1689,13 +1822,22 @@ class SpaceUnicornApp(app.App):
         except Exception:
             self.connected = False
             self.fw_version = (0, 0)
+        # Frame buffer size, 0 if this firmware has none
+        self.fb_size = 0
+        if self.fw_version >= (3, 0):
+            try:
+                if self.i2c.readfrom_mem(ADDR, REG_CAPS, 1)[0] & CAPS_FB:
+                    d = self.i2c.readfrom_mem(ADDR, REG_FB_SIZE_LO, 2)
+                    self.fb_size = d[0] | (d[1] << 8)
+            except Exception:
+                self.connected = False
 
     def fw_status(self):
         """'ok' = firmware 2.x with a marker, 'old' = no marker (2.0 or
         older), 'bad' = a version this app doesn't know."""
         if self.fw_version == (0, 0):
             return "old"
-        if self.fw_version[0] == FW_MAJOR_OK:
+        if self.fw_version[0] in FW_MAJORS_OK:
             return "ok"
         return "bad"
 
@@ -1849,6 +1991,11 @@ class SpaceUnicornApp(app.App):
 
     def save_to_eeprom(self):
         """Assert CTRL_SAVE to trigger a firmware EEPROM write of current state."""
+        if self._px_active:
+            # Pixels (Ring, or another app) sit over the palette: save the
+            # real one, then let the mirror send its frame again
+            self.write_full_palette()
+            self._mirror_last = None
         self.write_reg(REG_CTRL, self.ctrl | CTRL_SAVE)
         time.sleep_ms(20)
 
@@ -1903,14 +2050,18 @@ class SpaceUnicornApp(app.App):
         owner = self.led_owner
         return owner is not None and owner is not self and owner is not self._host
 
-    def _px_take(self):
-        """Put the hexpansion into pixel mode before the first frame."""
+    def _px_take(self, ctrl):
+        """Put the hexpansion into pixel mode before the first frame.
+        ctrl: CTRL_IDX_EN for the 16-colour path; None for the frame buffer,
+        which sets CTRL itself with every frame."""
         h = self._host
         if h._px_active:
             return True
         # No idle timeout while another app draws (a still frame would revert
         # to the fallback pattern), and Direct mode shows the index buffer.
-        if not (h.write_reg(REG_IDLE_TO, 0) and h.write_reg(REG_CTRL, CTRL_IDX_EN)):
+        if not h.write_reg(REG_IDLE_TO, 0):
+            return False
+        if ctrl is not None and not h.write_reg(REG_CTRL, ctrl):
             return False
         h._px_active = True
         h._px_had_owner = h._led_owner is not None

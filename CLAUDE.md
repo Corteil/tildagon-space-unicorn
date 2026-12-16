@@ -72,8 +72,18 @@ EEPROM fallback: the ATtiny85 saves the current state to its internal EEPROM whe
 0x0A  PAL_SEL      0=user 16-colour  1–7=predefined
 0x0B  LED_TYPE     bits 0-2 order (0=GRB 1=RGB 2=BRG 3=RBG 4=GBR 5=BGR), bit 3 RGBW (2.2+;
                    kept by RST, stored in the ATtiny's EEPROM at once)
+0x0D  CAPS         read-only (3.0+): bit0 LED_TYPE, bit1 frame buffer
 0x0E  FW_MAJOR     firmware version, read-only (2.1+; older firmware reads 0)
 0x0F  FW_MINOR
+
+0x16  FB_FMT       frame buffer format 0=RGB888 1=RGB565 2=RGB444 (3.0+)
+0x17  FB_PTR_LO  } byte pointer into the frame buffer
+0x18  FB_PTR_HI  }
+0x19  FB_DATA      data port: fb[ptr++], the register address doesn't move
+0x1A  FB_SIZE_LO } read-only: 352
+0x1B  FB_SIZE_HI }
+0x1C  STACK_FREE   read-only: least free stack the firmware has seen
+CTRL  bit5 FB_EN (show the frame buffer)  bit6 SHOW (send the frame; clears itself)
 
 0x10  GLB_G   0x11 GLB_R   0x12 GLB_B   (primary colour, WS2812 G/R/B order)
 0x13  SEC_G   0x14 SEC_R   0x15 SEC_B   (secondary colour)
@@ -121,7 +131,7 @@ Tile `left()` / `right()` methods return `True` to consume a directional press a
 | 10 | `FallbackTile` | FALLBACK pattern, IDLE_TO timeout, EEPROM save |
 | 11 | `ResetTile` | Writes CTRL_RST then re-reads state |
 | 12 | `LedTypeTile` | `REG_LED_TYPE` (2.2+, `led_type` None before): Order / Type / Test / Set colours. Set colours lights wire byte k by lighting colour `"RGB".index(order[k])` (`colour_test_colour`), two answers give the order (`order_from_answers`). Test lighting uses Solid + the primary registers; `led_test` stops the ring mirror; `on_leave` / F put the output back |
-| 13 | `FirmwareTile` | Shows the firmware version (`fw_status()`: ok / old = no marker / bad = not 2.x; bad also gets a start-up notice, OK dismisses) |
+| 13 | `FirmwareTile` | Shows the firmware version (`fw_status()`: ok / old = no marker / bad = not 2.x or 3.x (`FW_MAJORS_OK`); bad also gets a start-up notice, OK dismisses) |
 
 ### NeoPixel capability
 
@@ -135,7 +145,17 @@ and gradient modes, measurements to make) is planned in `plans/I2C_THROUGHPUT.md
 `docs/capabilities/registry/neopixels.md` and `merged_neopixels.md`). Other apps find it with
 `get_running_apps_by_capability(...)`, take `led_owner`, draw through `leds` and hand it back.
 
-- `UnicornPixels` (`inner_leds`) is NeoPixel-shaped and keeps R,G,B on the badge. `write()` picks
+- **Full colour (firmware 3.0):** `read_fw_version()` sets `fb_size` from CAPS/FB_SIZE (0 = none).
+  `UnicornPixels.fb_format()` picks RGB888 if 3n fits, else RGB565, else RGB444, else None
+  (16-colour path). `pack_fb()` fills `_fb` = format, pointer, pixels (plain bytecode: native saved
+  little, the bus is most of the time, and cost 1.4 KB). `_write_fb()` sends one write from
+  FB_FMT, then `FB_CHUNK`-byte writes from FB_PTR (the pointer goes in the two already-sent bytes
+  before each chunk, so no copies), then CTRL = FB_EN|SHOW. The buffer overlays the palette and
+  index buffer: `_px_restore`, leaving Ring and `save_to_eeprom` (while `_px_active`) write the
+  palette back. `_px_take(ctrl)`: None for the FB path; `_was_fb` puts IDX_EN back if the strip
+  grows past the buffer. The fake ATtiny in the tests has the data port and decodes the formats.
+- `UnicornPixels` (`inner_leds`) is NeoPixel-shaped and keeps R,G,B on the badge. On the
+  16-colour path (older firmware, or longer strips) `write()` picks
   up to 15 colours for the frame (`pack()`: exact if 15 or fewer, else `_pack_grouped()` keeps the
   15 most-used 2-bit-per-channel groups, averaged) and sends palette slots 1-15 plus the index buffer
   in one write from 0x23 to 0xFF. At most 352 LEDs (`IDX_MAX_LEDS`). `brightness` scales the frame.
