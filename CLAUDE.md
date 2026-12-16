@@ -14,12 +14,17 @@ Compile `app.py` to bytecode (required once before deploying):
 
 ```powershell
 pip install mpy-cross
-python -m mpy_cross -march=xtensawin app.py   # produces app.mpy
+python -m mpy_cross -march=xtensawin -O3 app.py   # produces app.mpy
 ```
 
-`-march=xtensawin` (the badge's ESP32-S3) is required: `pack()` uses `@micropython.native`, and
-without it mpy-cross stops with "invalid arch". Native code makes app.mpy about 26 KB, which fills
-most of the 32 KB EEPROM: delete the old app.mpy before copying the new one.
+These are the EMF registry's own flags (`hexpansion-firmwares/build.sh`: `-march=xtensawin -O3`,
+from `app.py` + `USE_MPY`; the registry won't take `.mpy` files), so what is tested is what ships.
+`-march=xtensawin` (the badge's ESP32-S3) is required: `_pack_grouped()` uses
+`@micropython.native`, and without it mpy-cross stops with "invalid arch". `-O3` drops line
+numbers from tracebacks; it is used for test copies too because the EEPROM is tight (32 KB;
+app.mpy is about 22.6 KB, the registry's size check puts it near 76%). Delete the old app.mpy
+before copying the new one. The app store (`/apps`) copy may ship `.mpy` files, as Ace Commander
+does.
 
 ## Deploying to the badge
 

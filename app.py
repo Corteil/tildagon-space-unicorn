@@ -15,7 +15,7 @@ import time
 import math
 
 import neopixel
-import micropython   # @micropython.native on pack(): build with -march=xtensawin
+import micropython   # @micropython.native on _pack_grouped(): build with -march=xtensawin
 from machine import I2C
 from events.input import Buttons, BUTTON_TYPES
 from tildagonos import tildagonos
@@ -314,7 +314,6 @@ class UnicornPixels:
             buf[j + 1] = g
             buf[j + 2] = b
 
-    @micropython.native
     def pack(self):
         """Fill the output buffer for the current frame; returns its length.
 
@@ -381,6 +380,8 @@ class UnicornPixels:
             out[j + 2] = ((p & 0xFF) * bri) >> 8
         return base + nbytes
 
+    # Native code only here, the many-colour path (the slow one): native
+    # pack() too saved ~4 ms at 352 LEDs but cost 1.5 KB of the 32 KB EEPROM.
     @micropython.native
     def _pack_grouped(self, n, buf, out, base, nbytes, mv, zeros, pal):
         """pack() for a frame with more than 15 colours (see pack())."""
