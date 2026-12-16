@@ -8,7 +8,9 @@ any other app would. Used to test the Space Unicorn app's capability on a badge.
 Buttons:
   OK (C)       take / hand back the LEDs
   RIGHT / LEFT next / previous scene (while the LEDs are held)
-  UP           next provider (if more than one)
+  UP           next provider (if more than one); while the LEDs are held:
+               minimise, keeping them (the scene keeps running), so the
+               Space Unicorn app can be opened to see its "LEDs in use"
   DOWN         "crash": stop this app WITHOUT handing the LEDs back
   F            hand back and exit
 
@@ -188,7 +190,10 @@ class UnicornLedTest(app.App):
                 self.take()
         elif self.pressed("UP"):
             b.clear()
-            if not self.held:
+            if self.held:
+                self.msg = "minimised, still held"
+                self.minimise()
+            else:
                 self.find()
                 if self.providers:
                     self.pi = (self.pi + 1) % len(self.providers)
@@ -199,6 +204,8 @@ class UnicornLedTest(app.App):
             b.clear()
             self.scene_start(self.scene - 1)
 
+    def background_update(self, delta):
+        # Frames are drawn here, so the scene keeps running while minimised
         if not self.held:
             return
         p = self.prov()
@@ -241,7 +248,7 @@ class UnicornLedTest(app.App):
             ctx.font_size = 16
             ctx.rgb(0.85, 0.85, 0.85).move_to(0, 22).text(
                 "%d frames  %.1f ms" % (self.frames, self.write_ms))
-            hint = "< > scene  OK give back"
+            hint = "< > scene  OK give back  UP hide"
         else:
             ctx.font_size = 24
             ctx.rgb(1.0, 0.55, 0.0).move_to(0, -8).text("not held")
