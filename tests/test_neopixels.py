@@ -1075,6 +1075,17 @@ class AutosaveTests(unittest.TestCase):
         self.run_for(5000)
         self.assertEqual(len(UNICORN.saves), 1)   # once per change
 
+    def test_status_shows_not_saved_then_saved(self):
+        a = self.a
+        self.assertIsNone(a.save_status())          # nothing to say at start
+        a.n_leds = 8
+        a.write_n_leds()
+        self.assertEqual(a.save_status()[0], "not saved")
+        self.run_for(2500)
+        self.assertEqual(a.save_status()[0], "saved")
+        self.run_for(2500)
+        self.assertIsNone(a.save_status())          # gone again after a while
+
     def test_waits_while_still_changing(self):
         a = self.a
         for v in range(5):
