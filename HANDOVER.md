@@ -7,14 +7,13 @@ hardware, and what comes next.
 
 | Repo | Branch | State |
 |------|--------|-------|
-| [Corteil/tildagon-space-unicorn](https://github.com/Corteil/tildagon-space-unicorn) (this one, the badge app) | `main` `f2561f7` | PRs #1–#4 merged. Unreleased. |
-| [Corteil/tildagon-space-unicorn-hexpansion](https://github.com/Corteil/tildagon-space-unicorn-hexpansion) (ATtiny firmware + PCB) | `master` `7f12957` | PRs #2–#4 merged: firmware 3.0. Unreleased. |
+| [Corteil/tildagon-space-unicorn](https://github.com/Corteil/tildagon-space-unicorn) (this one, the badge app) | `main` | PRs #1–#5 merged (app code as of `f2561f7`). Unreleased. |
+| [Corteil/tildagon-space-unicorn-hexpansion](https://github.com/Corteil/tildagon-space-unicorn-hexpansion) (ATtiny firmware + PCB) | `master` `08e3838` | PRs #2–#5 merged: firmware 3.0 (`7f12957`) + bootloader plan. Unreleased. |
 | [Corteil/usi_i2c_slave](https://github.com/Corteil/usi_i2c_slave) (the firmware's `i2c/` submodule, a fork) | `space-unicorn-v3` `4999fbd` | The firmware points at this branch: **keep it**. `space-unicorn-v2` is the 2.x one. |
-| [Corteil/tildagon-SWD-Probe](https://github.com/Corteil/tildagon-SWD-Probe) (SWD Programmer badge app; local folder `~/Code/swd_hexpansion`) | `main` | Plan for an AVR ISP mode (below), PR #1 open. |
+| [Corteil/tildagon-SWD-Probe](https://github.com/Corteil/tildagon-SWD-Probe) (SWD Programmer badge app; local folder `~/Code/swd_hexpansion`) | `main` `acfbe00` | Plan for an AVR ISP mode (below). |
 | [Corteil/Pin_Tester](https://github.com/Corteil/Pin_Tester) (badge app) | `main` `d8ffd05`, **v1.2.0 released** | Handy for checking the ISP lead: drive or read the proto board's pins. |
 
-**Open pull requests (docs and plans only, not merged):** this hand-over (#5 here), the I²C
-bootloader plan (tildagon-space-unicorn-hexpansion #5), the AVR ISP plan (tildagon-SWD-Probe #1).
+This hand-over (#5) and both plans (firmware repo #5, tildagon-SWD-Probe #1) are merged.
 
 **The release is on hold** (Brian). When it happens: bump `metadata.json` to "2" and `tildagon.toml`
 to "1"; an app store release with `.mpy` files (as Ace Commander does); a registry PR to
@@ -75,7 +74,6 @@ Old chip images, read off the dev board before each flash, are in the firmware r
 
 ## Next
 
-0. Merge the three open pull requests above when happy with them.
 
 1. **AVR ISP mode for the SWD Programmer**, `~/Code/swd_hexpansion/plans/AVR_ISP.md`. Brian is
    making the lead (2×3 socket for J2) on 2026-12-18. The proto board's header (pinout confirmed):
