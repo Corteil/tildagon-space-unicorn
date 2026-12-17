@@ -1,6 +1,6 @@
 # Space Unicorn: hand-over
 
-Last updated 2026-12-17. Where the Space Unicorn work stands across its three repos, what is on the
+Last updated 2026-12-17 (late). Where the Space Unicorn work stands across its three repos, what is on the
 hardware, and what comes next.
 
 ## Repos
@@ -10,7 +10,11 @@ hardware, and what comes next.
 | [Corteil/tildagon-space-unicorn](https://github.com/Corteil/tildagon-space-unicorn) (this one, the badge app) | `main` `f2561f7` | PRs #1–#4 merged. Unreleased. |
 | [Corteil/tildagon-space-unicorn-hexpansion](https://github.com/Corteil/tildagon-space-unicorn-hexpansion) (ATtiny firmware + PCB) | `master` `7f12957` | PRs #2–#4 merged: firmware 3.0. Unreleased. |
 | [Corteil/usi_i2c_slave](https://github.com/Corteil/usi_i2c_slave) (the firmware's `i2c/` submodule, a fork) | `space-unicorn-v3` `4999fbd` | The firmware points at this branch: **keep it**. `space-unicorn-v2` is the 2.x one. |
-| `~/Code/swd_hexpansion` (SWD Programmer badge app) | `main` | Plan for an AVR ISP mode (below). |
+| [Corteil/tildagon-SWD-Probe](https://github.com/Corteil/tildagon-SWD-Probe) (SWD Programmer badge app; local folder `~/Code/swd_hexpansion`) | `main` | Plan for an AVR ISP mode (below), PR #1 open. |
+| [Corteil/Pin_Tester](https://github.com/Corteil/Pin_Tester) (badge app) | `main` `d8ffd05`, **v1.2.0 released** | Handy for checking the ISP lead: drive or read the proto board's pins. |
+
+**Open pull requests (docs and plans only, not merged):** this hand-over (#5 here), the I²C
+bootloader plan (tildagon-space-unicorn-hexpansion #5), the AVR ISP plan (tildagon-SWD-Probe #1).
 
 **The release is on hold** (Brian). When it happens: bump `metadata.json` to "2" and `tildagon.toml`
 to "1"; an app store release with `.mpy` files (as Ace Commander does); a registry PR to
@@ -71,11 +75,16 @@ Old chip images, read off the dev board before each flash, are in the firmware r
 
 ## Next
 
+0. Merge the three open pull requests above when happy with them.
+
 1. **AVR ISP mode for the SWD Programmer**, `~/Code/swd_hexpansion/plans/AVR_ISP.md`. Brian is
    making the lead (2×3 socket for J2) on 2026-12-18. The proto board's header (pinout confirmed):
    1 GND, 2 HS_F, 3 HS_G, 4 GND, 5 3V3, 6 SCL, 7 SDA, 8 HS_H, 9 HS_I, 10 GND. Lead: HS_F → J2-3 SCK,
    HS_G → J2-4 MOSI, HS_H → J2-5 RESET, HS_I → J2-1 MISO, 3V3 → J2-2, GND → J2-6; **never SCL/SDA**.
-   The Space Unicorn comes out of its slot while flashing. **First step is read-only:** signature
+   The Space Unicorn comes out of its slot while flashing. The proto's LEDs: green = chip held in
+   programming mode, blue = writing (don't unplug), white = traffic; done = green ×3, failed = all
+   fast. Before using the lead, Pin Tester (port of the proto board, OUTPUT and INPUT on each pin) can
+   check every wire reaches the right J2 pin. **First step is read-only:** signature
    `1E 93 0B` and fuses E2/DF/FF, compared with `avrdude`.
 2. **I²C bootloader**, the firmware repo's `plans/I2C_BOOTLOADER.md`: one ISP install per board
    (the ISP mode does it, step 4b: `full.hex` + EFUSE FE), then updates through the slot at I²C
