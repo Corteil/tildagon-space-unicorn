@@ -225,6 +225,7 @@ TILE_FIRMWARE = 13
 # Helpers
 # ---------------------------------------------------------------------------
 
+AUTOSAVE_MS   = 2000  # settings unchanged this long are saved to the ATtiny's EEPROM
 LONG_PRESS_MS = 500   # CONFIRM held at least this long counts as a long press
 
 def clamp(v, lo, hi):
@@ -1666,6 +1667,9 @@ class SpaceUnicornApp(app.App):
         self.port         = None
         self.connected    = False
         self._scan_timer  = 0
+        self._saved_sig   = None   # settings the EEPROM holds (None: not known yet)
+        self._last_sig    = None   # settings at the last check
+        self._dirty_ms    = 0      # how long they have stayed as they are, unsaved
         self._ring_owned  = False
 
         # CONFIRM / CANCEL long-press tracking (see update())
@@ -1886,6 +1890,8 @@ class SpaceUnicornApp(app.App):
         # Slots 0 and 1 are aliases for primary and secondary
         self.palette_colours[0] = list(self.prim)
         self.palette_colours[1] = list(self.sec)
+        self._saved_sig = self._last_sig = self._settings_sig()   # what it powers up with
+        self._dirty_ms = 0
 
         if self.ctrl & CTRL_IDX_EN:
             self.output = OUT_DIRECT
@@ -1992,12 +1998,44 @@ class SpaceUnicornApp(app.App):
     def save_to_eeprom(self):
         """Assert CTRL_SAVE to trigger a firmware EEPROM write of current state."""
         if self._px_active:
-            # Pixels (Ring, or another app) sit over the palette: save the
-            # real one, then let the mirror send its frame again
+            # Pixels (Ring, or another app) sit over the palette and turn the
+            # idle timeout off: save the real ones, then put pixel mode back
+            # and let the mirror send its frame again
             self.write_full_palette()
+            self.write_reg(REG_IDLE_TO, self.idle_timeout)
             self._mirror_last = None
         self.write_reg(REG_CTRL, self.ctrl | CTRL_SAVE)
         time.sleep_ms(20)
+        if self._px_active:
+            self.write_reg(REG_IDLE_TO, 0)
+        self._saved_sig = self._last_sig = self._settings_sig()
+        self._dirty_ms = 0
+
+    def _settings_sig(self):
+        """Everything CTRL_SAVE keeps, as this app last set it."""
+        return (self.pattern, self.speed, self.fallback_pat, self.n_leds, self.n_cols,
+                self.idle_timeout, self.param1, self.param2, self.pal_sel,
+                tuple(self.prim), tuple(self.sec),
+                tuple([tuple(c) for c in self.palette_colours]))
+
+    def _autosave(self, delta, now=False):
+        """Save the settings once they have stayed changed for AUTOSAVE_MS, or
+        straight away with now (leaving the app). Never while another app holds
+        the strip: its frames are not settings."""
+        if not self.connected or self._host is not self or self._leds_locked():
+            return
+        sig = self._settings_sig()
+        if self._saved_sig is None:
+            self._saved_sig = sig
+        if sig == self._saved_sig:
+            self._dirty_ms = 0
+            return
+        if sig != self._last_sig:   # changed again: wait for it to settle
+            self._last_sig = sig
+            self._dirty_ms = 0
+        self._dirty_ms += delta
+        if now or self._dirty_ms >= AUTOSAVE_MS:
+            self.save_to_eeprom()
 
     # -----------------------------------------------------------------------
     # NeoPixel capability (provider side)
@@ -2185,6 +2223,7 @@ class SpaceUnicornApp(app.App):
         self._sync_ring()
 
     async def _pause(self, _: RequestForegroundPopEvent):
+        self._autosave(0, True)
         self.ring_release()
 
     def _mirror_gain256(self):
@@ -2244,6 +2283,7 @@ class SpaceUnicornApp(app.App):
     def background_update(self, delta):
         self._check_leds(delta, False)
         self._mirror(delta)
+        self._autosave(delta)
         if self._want_fg:
             self._want_fg = False
             eventbus.emit(RequestForegroundPushEvent(self))
@@ -2299,6 +2339,7 @@ class SpaceUnicornApp(app.App):
                 if tile.cancel():
                     self._sync_ring()
                 else:
+                    self._autosave(0, True)
                     self.ring_release()
                     if self._can_relaunch:
                         self.minimise()

@@ -35,6 +35,7 @@ class FakeUnicorn:
         self.shows = 0              # frames sent by CTRL_SHOW (3.0)
         self.write_sizes = []
         self.strip = []             # what the strip shows in FB mode
+        self.saves = []             # (register file) at each CTRL_SAVE
 
     def write(self, reg, data):
         self.writes += 1
@@ -50,6 +51,9 @@ class FakeUnicorn:
             else:
                 self.regs[reg] = b
                 reg = (reg + 1) & 0xFF
+        if self.regs[0x00] & 0x10:                       # CTRL_SAVE
+            self.regs[0x00] &= ~0x10
+            self.saves.append(bytes(self.regs[:0x50]))
         if self.regs[0x00] & 0x40:                       # CTRL_SHOW
             self.regs[0x00] &= ~0x40
             if self.regs[0x00] & 0x20:
@@ -234,6 +238,7 @@ def fresh_device(n_leds=64, n_cols=8):
     UNICORN.regs[:] = bytearray(256 + 128)
     UNICORN.shows = 0
     UNICORN.strip = []
+    del UNICORN.saves[:]
     del UNICORN.write_sizes[:]
     UNICORN.regs[0x00] = ua.CTRL_PAT_EN
     UNICORN.regs[0x01] = 7                 # Rainbow
@@ -1040,6 +1045,89 @@ class FrameBufferTests(unittest.TestCase):
         tick(a, 60)
         a.save_to_eeprom()
         self.assertEqual(bytes(UNICORN.regs[0x20:0x50]), pal)
+
+
+class AutosaveTests(unittest.TestCase):
+    """Settings reach the ATtiny's EEPROM without the Fallback tile's save."""
+
+    def setUp(self):
+        SCHED.apps.clear()
+        fresh_device()
+        self.a = make_app()
+
+    def run_for(self, ms):
+        for _ in range(ms // 50):
+            tick(self.a, 50)
+
+    def test_nothing_saved_while_nothing_changes(self):
+        self.run_for(5000)
+        self.assertEqual(UNICORN.saves, [])
+
+    def test_led_count_saved_after_two_seconds(self):
+        a = self.a
+        a.n_leds = 8
+        a.write_n_leds()
+        self.run_for(1500)
+        self.assertEqual(UNICORN.saves, [])
+        self.run_for(1000)
+        self.assertEqual(len(UNICORN.saves), 1)
+        self.assertEqual(UNICORN.saves[0][0x04], 8)
+        self.run_for(5000)
+        self.assertEqual(len(UNICORN.saves), 1)   # once per change
+
+    def test_waits_while_still_changing(self):
+        a = self.a
+        for v in range(5):
+            a.speed = 20 + v
+            a.write_reg(ua.REG_SPEED, a.speed)
+            self.run_for(1000)
+        self.assertEqual(UNICORN.saves, [])
+        self.run_for(2500)
+        self.assertEqual(len(UNICORN.saves), 1)
+        self.assertEqual(UNICORN.saves[0][0x02], 24)
+
+    def test_palette_colour_saved(self):
+        a = self.a
+        a.palette_colours[5] = [1, 2, 3]
+        a.write_palette_slot(5)
+        self.run_for(2500)
+        self.assertEqual(UNICORN.saves[-1][0x20 + 15:0x20 + 18], bytes((2, 1, 3)))
+
+    def test_leaving_the_app_saves_at_once(self):
+        a = self.a
+        a.idle_timeout = 60
+        a.write_reg(ua.REG_IDLE_TO, 60)
+        tick(a, 50)
+        import asyncio
+        asyncio.run(a._pause(None))
+        self.assertEqual(len(UNICORN.saves), 1)
+        self.assertEqual(UNICORN.saves[0][0x07], 60)
+
+    def test_not_while_another_app_draws(self):
+        a = self.a
+        c = Consumer()
+        self.assertTrue(c.take(a))
+        a.leds[0] = (255, 0, 0)
+        a.leds.write()
+        a.n_leds = 9   # as if changed meanwhile: must wait for the hand-back
+        self.run_for(3000)
+        self.assertEqual(UNICORN.saves, [])
+        c.release(a)
+        c.stop()
+        self.run_for(3000)
+        self.assertEqual(len(UNICORN.saves), 1)
+
+    def test_save_while_mirroring_keeps_the_idle_timeout(self):
+        fresh_v3(8)
+        a = make_app()
+        RING[:] = [(0, 0, 0)] + [(9, 99, 199)] * 12 + [(0, 0, 0)] * 6
+        a.output = ua.OUT_RING
+        a.apply_output()
+        tick(a, 60)
+        self.assertEqual(UNICORN.regs[0x07], 0)    # mirror: no idle timeout
+        a.save_to_eeprom()
+        self.assertEqual(UNICORN.saves[-1][0x07], 30)
+        self.assertEqual(UNICORN.regs[0x07], 0)
 
 
 if __name__ == "__main__":
