@@ -54,7 +54,7 @@ The ATtiny85 firmware no longer holds a 192-byte RGB frame buffer. Instead it st
 
 The firmware also holds a 16-colour user palette (48 bytes at `0x20–0x4F`) and a 4-bit index buffer (176 bytes at `0x50–0xFF`) for the Direct output mode.
 
-EEPROM fallback: the ATtiny85 saves the current state to its internal EEPROM when `CTRL_SAVE` is asserted. On power-on it reloads that state. An inactivity timer (`REG_IDLE_TO`) switches to the fallback pattern when no I²C traffic is seen for the configured number of seconds.
+EEPROM fallback: the ATtiny85 saves the current state to its internal EEPROM when `CTRL_SAVE` is asserted (it writes only the bytes that changed). On power-on it reloads that state. The app autosaves: `_autosave()` (from `background_update`) compares `_settings_sig()` with what was last saved and asserts `CTRL_SAVE` once the settings have stayed changed for `AUTOSAVE_MS` (2 s), at once when the app is left, never while another app holds the strip. An inactivity timer (`REG_IDLE_TO`) switches to the fallback pattern when no I²C traffic is seen for the configured number of seconds.
 
 ### Register map (firmware v2)
 

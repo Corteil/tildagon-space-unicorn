@@ -3,7 +3,10 @@
 A Tildagon badge app for controlling the **EMF26 Space Unicorn hexpansion** — an
 ATtiny85 I²C slave (address `0x40`) that drives WS2812 NeoPixels. The app gives a
 **tile-based UI** on the round display, one option group per screen, applying
-every change live over I²C.
+every change live over I²C. Settings save themselves to the ATtiny's EEPROM two seconds after
+the last change (and when you leave the app), so the strip comes back as you left it after a
+power cut. The top of the screen says **not saved** (amber) while a change is waiting and
+**saved** (green) for two seconds after it is written.
 
 Built to match the firmware in
 [tildagon-space-unicorn-hexpansion](https://github.com/Corteil/tildagon-space-unicorn-hexpansion).
@@ -24,7 +27,7 @@ A carousel of 14 tiles, navigated with **Left / Right**:
 | 8 | **Colour** | Edit R, G, B of the chosen slot: **OK** picks the channel, **Up / Down** change it. Editing slot 0 previews the colour on the badge's LED ring. |
 | 9 | **Preset Pal.** | Load a predefined palette into the primary and secondary colours: User, Fire, Ocean, Forest, Party, Mono White, Rainbow, Heat. |
 | 10 | **Matrix Ed.** | Paint the strip pixel by pixel as a grid (switches Output to Direct); see below. |
-| 11 | **Fallback** | The pattern the Space Unicorn runs at power-on and after the idle timeout; the idle timeout (off, or 5–255 s in steps of 5); **OK** steps through them, then saves everything to the ATtiny's EEPROM. |
+| 11 | **Fallback** | The pattern the Space Unicorn runs at power-on and after the idle timeout; the idle timeout (off, or 5–255 s in steps of 5); **OK** steps through them, then to **Save now** (saves at once) / **All saved**. |
 | 12 | **Reset** | **OK** puts the firmware defaults back. |
 | 13 | **LED Type** | The strip's colour order (GRB for WS2812, RGB, BRG, RBG, GBR, BGR) and type (RGB or RGBW), a colour **Test**, and **Set colours**; see below. Needs firmware 2.2. |
 | 14 | **Firmware** | Firmware version read from the Space Unicorn (2.1+); "2.0 or older" if it has no version marker. A firmware the app doesn't support gets a notice at start (OK to go on). |
