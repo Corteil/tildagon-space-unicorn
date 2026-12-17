@@ -239,6 +239,24 @@ badge (`mpremote connect COM13 reset`) after installing.
 To register the hexpansion with EMF, copy `app.py` and `eeprom.json` to
 `hexpansion-firmwares/0x1969/0x5355/` and open a PR per that repo's workflow.
 
+## Space Unicorn firmware
+
+The app works with every 2.x and 3.x firmware and uses what the chip has (it reads the version and,
+from 3.0, a capabilities register):
+
+| Firmware | What the app gets |
+|----------|-------------------|
+| 2.0 | Patterns, palettes, Direct mode, 16-colour pixels |
+| 2.1 | + version number (Firmware tile) |
+| 2.2 | + LED Type tile (colour order, RGBW) |
+| 3.0 | + full colour for strips up to 234 LEDs |
+
+The ATtiny's firmware lives in
+[tildagon-space-unicorn-hexpansion](https://github.com/Corteil/tildagon-space-unicorn-hexpansion).
+Today it can only be flashed with an AVR ISP programmer (e.g. Atmel-ICE) on the board's 6-pin
+header. Planned: flashing from a badge with the SWD Programmer app and a proto hexpansion, and an
+I²C bootloader so later updates go through the slot (the firmware repo's `plans/I2C_BOOTLOADER.md`).
+
 ## Files
 
 | File | Purpose |
@@ -248,7 +266,11 @@ To register the hexpansion with EMF, copy `app.py` and `eeprom.json` to
 | `prepare_eeprom.py` | Write the EEPROM header + a fresh filesystem (M24256E). |
 | `mount_hexpansion.py` | Mount the existing EEPROM filesystem to copy/update the app. |
 | `metadata.json`, `tildagon.toml` | Metadata for the `/apps` install (`tildagon.toml` also lists the capabilities for the app store). |
-| `tests/test_neopixels.py` | PC tests of the NeoPixel capability (`python3 tests/test_neopixels.py`), with stand-ins for the badge firmware. |
+| `tests/test_neopixels.py` | PC tests of the NeoPixel capability, Ring, LED Type and frame buffer (`python3 tests/test_neopixels.py`), with stand-ins for the badge firmware and a fake ATtiny. |
+| `tests/reference_pack.py` | The old 16-colour packer, kept so a test can check the new one gives the same bytes. |
+| `tools/led_test_app/` | A small app that uses the capability (8 scenes), for testing on a badge. |
+| `plans/` | Design notes: the NeoPixel capability and I²C throughput (full colour). |
+| `HANDOVER.md` | Where the work stands: repos, what is on the hardware, tests, next steps. |
 
 ## Credits & references
 

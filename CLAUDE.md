@@ -139,6 +139,8 @@ The research and plan (how NeoPixels and capabilities work on the badge, firmwar
 more colours, work order) are in `plans/NEOPIXEL_CAPABILITY.md`.
 How many full-colour LEDs the badge's I²C link can drive (133 kHz shared bus, ATtiny RAM, frame buffer
 and gradient modes, measurements to make) is planned in `plans/I2C_THROUGHPUT.md`.
+Firmware updates without a programmer: the firmware repo's `plans/I2C_BOOTLOADER.md` and the SWD
+Programmer's `~/Code/swd_hexpansion/plans/AVR_ISP.md`. Where everything stands: `HANDOVER.md`.
 
 `SpaceUnicornApp` provides the badge's `neopixels` and `merged_neopixels` capabilities
 (`CAP = ["@neopixels/", "@merged_neopixels/"]`; the contract is in the badge docs,
@@ -210,3 +212,7 @@ Joystick A → CONFIRM, B → CANCEL, directional → navigation.
 | `mount_hexpansion.py` | Mount existing EEPROM FS for app updates (edit `port` before running) |
 | `eeprom.json` | Hexpansion registry manifest (VID `0x1969`, PID `0x5355`) |
 | `metadata.json`, `tildagon.toml` | Metadata for optional `/apps` launcher install |
+| `tests/test_neopixels.py` | PC tests (fake ATtiny with the data port and frame buffer formats) |
+| `tests/reference_pack.py` | Old 16-colour packer, the reference for `pack()` |
+| `tools/led_test_app/` | Capability consumer app for badge tests (`/apps/unicorn_led_test/`) |
+| `HANDOVER.md` | State of the work across the repos, hardware, tests, next steps |
